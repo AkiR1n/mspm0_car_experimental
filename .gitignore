@@ -1,0 +1,8 @@
+logs/
+tools/__pycache__/
+build/
+.venv/
+cc-export.txt
+.worktrees/
+archive/vendor/
+*.zip

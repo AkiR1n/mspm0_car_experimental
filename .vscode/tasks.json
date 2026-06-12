@@ -1,0 +1,322 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "syscfg",
+      "type": "process",
+      "command": "/opt/ccstudio/ccs/utils/sysconfig_1.26.0/sysconfig_cli.sh",
+      "args": [
+        "--product",
+        "${env:HOME}/ti/mspm0_sdk_2_10_00_04/.metadata/product.json",
+        "--device",
+        "MSPM0G3507",
+        "--package",
+        "LQFP-64(PM)",
+        "--compiler",
+        "gcc",
+        "--script",
+        "SysConfig/mspm0-school-2026.syscfg",
+        "--output",
+        "SysConfig"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "configure",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "-S",
+        ".",
+        "-B",
+        "build",
+        "-GNinja",
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
+      "label": "build",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "--build",
+        "build"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "configure"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "rebuild",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "--build",
+        "build",
+        "--clean-first"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "configure"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
+      "label": "hex",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "--build",
+        "build",
+        "--target",
+        "hex"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "bin",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "--build",
+        "build",
+        "--target",
+        "bin"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "flash-elf",
+      "type": "process",
+      "command": "/opt/ccstudio/ccs/ccs_base/DebugServer/bin/DSLite",
+      "args": [
+        "load",
+        "-c",
+        "targetConfigs/MSPM0G3507.ccxml",
+        "-f",
+        "build/mspm0_school_2026.elf"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "flash-hex",
+      "type": "process",
+      "command": "/opt/ccstudio/ccs/ccs_base/DebugServer/bin/DSLite",
+      "args": [
+        "load",
+        "-c",
+        "targetConfigs/MSPM0G3507.ccxml",
+        "-f",
+        "build/mspm0_school_2026.hex"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "hex"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "flash",
+      "type": "process",
+      "command": "pyocd",
+      "args": [
+        "flash",
+        "-t", "mspm0g3507",
+        "build/mspm0_school_2026.elf"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "flash-jlink",
+      "type": "process",
+      "command": "/usr/bin/JLinkExe",
+      "args": [
+        "-CommanderScript",
+        ".vscode/jlink-flash.jlink"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": [
+        "build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "debug-server",
+      "type": "process",
+      "command": "/home/aki/.local/bin/pyocd",
+      "args": [
+        "gdbserver",
+        "-t", "mspm0g3507",
+        "--persist"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "debug-server-kill",
+      "type": "process",
+      "command": "pkill",
+      "args": [
+        "-f", "pyocd gdbserver"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "serial",
+      "type": "process",
+      "command": "picocom",
+      "args": [
+        "-b",
+        "115200",
+        "${input:serialPort}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "imu-monitor",
+      "type": "process",
+      "command": "python3",
+      "args": [
+        "${workspaceFolder}/tools/imu_monitor.py",
+        "${input:serialPort}",
+        "${input:serialBaud}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "vehicle-dashboard",
+      "type": "process",
+      "command": "python3",
+      "args": [
+        "${workspaceFolder}/tools/vehicle_dashboard.py",
+        "${input:serialPort}",
+        "${input:serialBaud}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "web-dashboard",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": [
+        "${workspaceFolder}/tools/web_dashboard.py",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "${input:webDashboardPort}",
+        "--serial-port",
+        "${input:serialPort}",
+        "--baud",
+        "${input:serialBaud}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "serialPort",
+      "type": "pickString",
+      "description": "选择串口设备",
+      "options": [
+        "/dev/ttyACM0",
+        "/dev/ttyACM1"
+      ],
+      "default": "/dev/ttyACM0"
+    },
+    {
+      "id": "serialBaud",
+      "type": "pickString",
+      "description": "选择波特率",
+      "options": [
+        "115200"
+      ],
+      "default": "115200"
+    },
+    {
+      "id": "webDashboardPort",
+      "type": "pickString",
+      "description": "选择 WebDashboard 端口",
+      "options": [
+        "8765",
+        "8766",
+        "8767"
+      ],
+      "default": "8765"
+    }
+  ]
+}
