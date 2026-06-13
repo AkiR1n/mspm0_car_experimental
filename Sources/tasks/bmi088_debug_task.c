@@ -4,6 +4,8 @@
 #include "task.h"
 
 #include "bmi088_drv.h"
+#include "bt_uart.h"
+#include "clock.h"
 #include "imu_drv.h"
 #include "uart_printf.h"
 
@@ -12,7 +14,7 @@
 #define BMI088_DEBUG_RETRY_PERIOD_MS   1000U
 #define BMI088_DEBUG_FLOAT_SCALE       1000
 /* Set to a measured lsb/dps value to correct dynamic yaw scale; 0 keeps BMI088 nominal 65.536. */
-#define BMI088_DEBUG_GYRO_SENS_OVERRIDE 0.0f
+#define BMI088_DEBUG_GYRO_SENS_OVERRIDE 65.3f
 
 typedef struct {
     const char *sign;
@@ -46,10 +48,13 @@ static bmi088_debug_fixed_t fixed3_from_scaled(int32_t scaled)
 
 static void bmi088_debug_send_imu_monitor(const imu_t *imu,
                                           uint32_t dt_ms,
+                                          uint32_t dt_us,
                                           bmi088_debug_fixed_t yaw_fixed,
+                                          bmi088_debug_fixed_t yaw_nominal_fixed,
                                           bmi088_debug_fixed_t gyro_x_fixed,
                                           bmi088_debug_fixed_t gyro_y_fixed,
                                           bmi088_debug_fixed_t gyro_z_fixed,
+                                          bmi088_debug_fixed_t gyro_z_nominal_fixed,
                                           bmi088_debug_fixed_t accel_x_fixed,
                                           bmi088_debug_fixed_t accel_y_fixed,
                                           bmi088_debug_fixed_t accel_z_fixed,
@@ -60,16 +65,23 @@ static void bmi088_debug_send_imu_monitor(const imu_t *imu,
 
     len = snprintf(line,
                    sizeof(line),
-                   "imu: yaw=%s%ld.%03ld gz=%s%ld.%03ld gx=%s%ld.%03ld gy=%s%ld.%03ld "
+                   "imu: yaw=%s%ld.%03ld yawn=%s%ld.%03ld "
+                   "gz=%s%ld.%03ld gzn=%s%ld.%03ld gx=%s%ld.%03ld gy=%s%ld.%03ld "
                    "ax=%s%ld.%03ld ay=%s%ld.%03ld az=%s%ld.%03ld "
                    "pitch=0.000 roll=0.000 rdy=%u stb=%u biasok=%u "
-                   "sign=%s%ld.%03ld sens=%lu up=%lu sms=%lu bz=%s%ld.%03ld\r\n",
+                   "sign=%s%ld.%03ld sens=%lu up=%lu sms=%lu dus=%lu bz=%s%ld.%03ld\r\n",
                    yaw_fixed.sign,
                    (long)yaw_fixed.whole,
                    (long)yaw_fixed.frac,
+                   yaw_nominal_fixed.sign,
+                   (long)yaw_nominal_fixed.whole,
+                   (long)yaw_nominal_fixed.frac,
                    gyro_z_fixed.sign,
                    (long)gyro_z_fixed.whole,
                    (long)gyro_z_fixed.frac,
+                   gyro_z_nominal_fixed.sign,
+                   (long)gyro_z_nominal_fixed.whole,
+                   (long)gyro_z_nominal_fixed.frac,
                    gyro_x_fixed.sign,
                    (long)gyro_x_fixed.whole,
                    (long)gyro_x_fixed.frac,
@@ -94,6 +106,7 @@ static void bmi088_debug_send_imu_monitor(const imu_t *imu,
                    (unsigned long)scaled_float(imu->gyro_sens_lsb_per_dps, 1),
                    (unsigned long)imu->uptime_ms,
                    (unsigned long)dt_ms,
+                   (unsigned long)dt_us,
                    bias_z_fixed.sign,
                    (long)bias_z_fixed.whole,
                    (long)bias_z_fixed.frac);
@@ -107,6 +120,7 @@ static void bmi088_debug_send_imu_monitor(const imu_t *imu,
     for (int i = 0; i < len; ++i) {
         DL_UART_transmitDataBlocking(UART0_INST, (uint8_t)line[i]);
     }
+    bt_uart_send((const uint8_t *)line, (uint32_t)len);
 }
 
 void bmi088_debug_task(void *arg)
@@ -115,8 +129,8 @@ void bmi088_debug_task(void *arg)
     int init_result;
     uint32_t refresh_count = 0u;
     uint32_t report_count = 0u;
-    uint32_t report_elapsed_ms = 0u;
-    TickType_t last_refresh_tick;
+    uint32_t report_elapsed_us = 0u;
+    uint32_t last_refresh_us;
     imu_t imu;
     bmi088_diag_t diag;
     const imu_cfg_t cfg = {
@@ -167,17 +181,17 @@ void bmi088_debug_task(void *arg)
     uart_printf("bmi088 imu backend: gyro bias sampling %u ms; keep the board still\r\n",
                 (unsigned)cfg.gyro_bias_sample_ms);
     uart_printf("bmi088 imu backend: dynamic mode, online bias tracking off\r\n");
-    uart_printf("bmi088 imu backend: imu-monitor log at %u ms on UART0 only\r\n",
+    uart_printf("bmi088 imu backend: imu-monitor log at %u ms on UART0 and UART1\r\n",
                 (unsigned)BMI088_DEBUG_REPORT_PERIOD_MS);
     uart_printf("bmi088 imu backend: yaw is gyro_z integration only and will drift\r\n");
     uart_printf("bmi088 imu backend: sanity still: one accel axis about 9.807 m/s^2, gyro about 0 dps\r\n");
 
     next = xTaskGetTickCount();
-    last_refresh_tick = next;
+    last_refresh_us = mspm0_now_us();
 
     for (;;) {
-        TickType_t now_tick;
-        TickType_t dt_ticks;
+        uint32_t now_us;
+        uint32_t dt_us;
         uint32_t dt_ms;
         int32_t gx;
         int32_t gy;
@@ -186,35 +200,42 @@ void bmi088_debug_task(void *arg)
         int32_t ay;
         int32_t az;
         int32_t yaw;
+        int32_t yaw_nominal;
         int32_t bz;
+        int32_t gz_nominal;
         bmi088_debug_fixed_t gx_fixed;
         bmi088_debug_fixed_t gy_fixed;
         bmi088_debug_fixed_t gz_fixed;
+        bmi088_debug_fixed_t gz_nominal_fixed;
         bmi088_debug_fixed_t ax_fixed;
         bmi088_debug_fixed_t ay_fixed;
         bmi088_debug_fixed_t az_fixed;
         bmi088_debug_fixed_t yaw_fixed;
+        bmi088_debug_fixed_t yaw_nominal_fixed;
         bmi088_debug_fixed_t bz_fixed;
 
-        now_tick = xTaskGetTickCount();
-        dt_ticks = now_tick - last_refresh_tick;
-        if (dt_ticks == 0u) {
+        now_us = mspm0_now_us();
+        dt_us = now_us - last_refresh_us;
+        if (dt_us == 0u) {
             vTaskDelay(pdMS_TO_TICKS(1));
             continue;
         }
-        dt_ms = (uint32_t)(dt_ticks * portTICK_PERIOD_MS);
-        last_refresh_tick = now_tick;
+        dt_ms = dt_us / 1000u;
+        if (dt_ms == 0u) {
+            dt_ms = 1u;
+        }
+        last_refresh_us = now_us;
 
-        Imu_Refresh(&imu, dt_ms);
+        Imu_RefreshUs(&imu, dt_us);
         Bmi088_GetDiag(&diag);
         ++refresh_count;
-        report_elapsed_ms += dt_ms;
+        report_elapsed_us += dt_us;
 
-        if (report_elapsed_ms < BMI088_DEBUG_REPORT_PERIOD_MS) {
+        if (report_elapsed_us < (BMI088_DEBUG_REPORT_PERIOD_MS * 1000u)) {
             vTaskDelayUntil(&next, pdMS_TO_TICKS(BMI088_DEBUG_REFRESH_PERIOD_MS));
             continue;
         }
-        report_elapsed_ms = 0u;
+        report_elapsed_us = 0u;
 
         gx = scaled_float(imu.gyro_x, BMI088_DEBUG_FLOAT_SCALE);
         gy = scaled_float(imu.gyro_y, BMI088_DEBUG_FLOAT_SCALE);
@@ -223,22 +244,29 @@ void bmi088_debug_task(void *arg)
         ay = scaled_float(imu.accel_y, BMI088_DEBUG_FLOAT_SCALE);
         az = scaled_float(imu.accel_z, BMI088_DEBUG_FLOAT_SCALE);
         yaw = scaled_float(imu.yaw_deg, BMI088_DEBUG_FLOAT_SCALE);
+        yaw_nominal = scaled_float(imu.yaw_nominal_deg, BMI088_DEBUG_FLOAT_SCALE);
         bz = scaled_float(imu.gyro_z_bias, BMI088_DEBUG_FLOAT_SCALE);
+        gz_nominal = scaled_float(imu.gyro_z_nominal, BMI088_DEBUG_FLOAT_SCALE);
         gx_fixed = fixed3_from_scaled(gx);
         gy_fixed = fixed3_from_scaled(gy);
         gz_fixed = fixed3_from_scaled(gz);
+        gz_nominal_fixed = fixed3_from_scaled(gz_nominal);
         ax_fixed = fixed3_from_scaled(ax);
         ay_fixed = fixed3_from_scaled(ay);
         az_fixed = fixed3_from_scaled(az);
         yaw_fixed = fixed3_from_scaled(yaw);
+        yaw_nominal_fixed = fixed3_from_scaled(yaw_nominal);
         bz_fixed = fixed3_from_scaled(bz);
 
         bmi088_debug_send_imu_monitor(&imu,
                                       dt_ms,
+                                      dt_us,
                                       yaw_fixed,
+                                      yaw_nominal_fixed,
                                       gx_fixed,
                                       gy_fixed,
                                       gz_fixed,
+                                      gz_nominal_fixed,
                                       ax_fixed,
                                       ay_fixed,
                                       az_fixed,

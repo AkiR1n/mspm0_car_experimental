@@ -110,6 +110,11 @@ bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 #define TIMER_CALC_INST_IRQHandler                              TIMA1_IRQHandler
 #define TIMER_CALC_INST_INT_IRQN                                (TIMA1_INT_IRQn)
 #define TIMER_CALC_INST_LOAD_VALUE                                       (3124U)
+/* Defines for TIMER_USEC */
+#define TIMER_USEC_INST                                                  (TIMG0)
+#define TIMER_USEC_INST_IRQHandler                              TIMG0_IRQHandler
+#define TIMER_USEC_INST_INT_IRQN                                (TIMG0_INT_IRQn)
+#define TIMER_USEC_INST_LOAD_VALUE                                      (65535U)
 
 
 
@@ -332,6 +337,7 @@ void SYSCFG_DL_SYSCTL_init(void);
 bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 void SYSCFG_DL_PWM_MOTOR_init(void);
 void SYSCFG_DL_TIMER_CALC_init(void);
+void SYSCFG_DL_TIMER_USEC_init(void);
 void SYSCFG_DL_I2C_MPU6050_init(void);
 void SYSCFG_DL_I2C_OLED_init(void);
 void SYSCFG_DL_UART0_init(void);

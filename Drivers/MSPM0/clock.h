@@ -26,5 +26,7 @@ static inline unsigned long mspm0_now_ms(void)
 
 int mspm0_delay_ms(unsigned long num_ms);
 int mspm0_get_clock_ms(unsigned long *count);
+void mspm0_clock_start_usec_timer(void);
+uint32_t mspm0_now_us(void);
 
 #endif  /* _CLOCK_H_ */
