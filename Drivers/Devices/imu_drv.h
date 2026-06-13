@@ -61,6 +61,7 @@ typedef struct {
     uint32_t gyro_bias_track_still_ms;
     uint32_t gyro_z_bias_track_still_ms;
     float yaw_deg_raw;
+    float yaw_nominal_deg;
     float yaw_zero_deg;
     float yaw_rel_deg;
     float gyro_sens_lsb_per_dps;
@@ -70,6 +71,9 @@ typedef struct {
     float gyro_x_raw;
     float gyro_y_raw;
     float gyro_z_raw;
+    float gyro_z_nominal;
+    float gyro_z_nominal_bias;
+    float gyro_z_nominal_bias_accum;
     float gyro_x_bias_accum;
     float gyro_y_bias_accum;
     float gyro_z_bias_accum;
@@ -80,6 +84,7 @@ extern const imu_cfg_t IMU_CONFIG_DEFAULT;
 
 int Imu_Init(imu_t *imu, const imu_cfg_t *cfg);
 void Imu_Refresh(imu_t *imu, uint32_t dt_ms);
+void Imu_RefreshUs(imu_t *imu, uint32_t dt_us);
 void Imu_SetGyroZSign(imu_t *imu, float sign);
 void Imu_SetGyroSensOverride(imu_t *imu, float sens);
 const char *Imu_BackendName(imu_backend_t backend);

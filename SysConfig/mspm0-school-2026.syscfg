@@ -26,6 +26,7 @@ const SPI1   = SPI.addInstance();
 const SYSCTL = scripting.addModule("/ti/driverlib/SYSCTL");
 const TIMER  = scripting.addModule("/ti/driverlib/TIMER", {}, false);
 const TIMER1 = TIMER.addInstance();
+const TIMER2 = TIMER.addInstance();
 const UART   = scripting.addModule("/ti/driverlib/UART", {}, false);
 const UART1  = UART.addInstance();
 const UART2  = UART.addInstance();
@@ -228,6 +229,12 @@ TIMER1.interruptPriority  = "1";
 TIMER1.timerPeriod        = "10 ms";
 TIMER1.timerClkPrescale   = 256;
 TIMER1.peripheral.$assign = "TIMA1";
+
+TIMER2.$name              = "TIMER_USEC";
+TIMER2.timerMode          = "PERIODIC";
+TIMER2.timerPeriod        = "65.536 ms";
+TIMER2.timerClkPrescale   = 40;
+TIMER2.peripheral.$assign = "TIMG0";
 
 UART1.enableDMARX                      = false;
 UART1.enableDMATX                      = false;

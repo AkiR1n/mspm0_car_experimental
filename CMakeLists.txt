@@ -36,6 +36,7 @@ set(APP_SOURCES
     ./Sources/tasks/test_task.c
     ./Sources/tasks/oled_task.c
     ./Sources/tasks/bmi088_debug_task.c
+    ./Sources/tasks/hwt101_debug_task.c
 )
 file(GLOB MSPM0_SUPPORT_SOURCES "./Drivers/MSPM0/*.c")
 file(GLOB HAL_SOURCES "./Drivers/Hal/*.c")

@@ -6,7 +6,9 @@
 #include "app_state.h"
 #include "bmi088_debug_task.h"
 #include "bt_uart.h"
+#include "clock.h"
 #include "control_task.h"
+#include "hwt101_debug_task.h"
 #include "main_task.h"
 #include "signal_driver.h"
 #include "signal_task.h"
@@ -15,6 +17,7 @@
 #include "test_task.h"
 
 #define APP_BMI088_BRINGUP_ONLY  1
+#define APP_HWT101_BRINGUP_ONLY  0
 
 static void configure_uart_rx_idle_pullups(void)
 {
@@ -68,10 +71,14 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 int main(void)
 {
     SYSCFG_DL_init();
+    mspm0_clock_start_usec_timer();
     configure_uart_rx_idle_pullups();
     bt_uart_init();
 
-#if APP_BMI088_BRINGUP_ONLY
+#if APP_HWT101_BRINGUP_ONLY
+    uart_printf("\r\nboot: HWT101 bring-up only mode\r\n");
+    create_task_or_halt(hwt101_debug_task, "hwt101", 512, 3);
+#elif APP_BMI088_BRINGUP_ONLY
     uart_printf("\r\nboot: BMI088 bring-up only mode\r\n");
     create_task_or_halt(bmi088_debug_task, "bmi088", 768, 3);
 #else

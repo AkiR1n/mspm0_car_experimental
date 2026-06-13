@@ -56,6 +56,7 @@ SYSCONFIG_WEAK void SYSCFG_DL_init(void)
     SYSCFG_DL_SYSCTL_init();
     SYSCFG_DL_PWM_MOTOR_init();
     SYSCFG_DL_TIMER_CALC_init();
+    SYSCFG_DL_TIMER_USEC_init();
     SYSCFG_DL_I2C_MPU6050_init();
     SYSCFG_DL_I2C_OLED_init();
     SYSCFG_DL_UART0_init();
@@ -102,6 +103,7 @@ SYSCONFIG_WEAK void SYSCFG_DL_initPower(void)
     DL_GPIO_reset(GPIOB);
     DL_TimerA_reset(PWM_MOTOR_INST);
     DL_TimerA_reset(TIMER_CALC_INST);
+    DL_TimerG_reset(TIMER_USEC_INST);
     DL_I2C_reset(I2C_MPU6050_INST);
     DL_I2C_reset(I2C_OLED_INST);
     DL_UART_Main_reset(UART0_INST);
@@ -113,6 +115,7 @@ SYSCONFIG_WEAK void SYSCFG_DL_initPower(void)
     DL_GPIO_enablePower(GPIOB);
     DL_TimerA_enablePower(PWM_MOTOR_INST);
     DL_TimerA_enablePower(TIMER_CALC_INST);
+    DL_TimerG_enablePower(TIMER_USEC_INST);
     DL_I2C_enablePower(I2C_MPU6050_INST);
     DL_I2C_enablePower(I2C_OLED_INST);
     DL_UART_Main_enablePower(UART0_INST);
@@ -484,6 +487,42 @@ SYSCONFIG_WEAK void SYSCFG_DL_TIMER_CALC_init(void) {
     DL_TimerA_enableInterrupt(TIMER_CALC_INST , DL_TIMERA_INTERRUPT_ZERO_EVENT);
 	NVIC_SetPriority(TIMER_CALC_INST_INT_IRQN, 1);
     DL_TimerA_enableClock(TIMER_CALC_INST);
+
+
+
+
+
+}
+
+/*
+ * Timer clock configuration to be sourced by BUSCLK /  (40000000 Hz)
+ * timerClkFreq = (timerClkSrc / (timerClkDivRatio * (timerClkPrescale + 1)))
+ *   1000000 Hz = 40000000 Hz / (1 * (39 + 1))
+ */
+static const DL_TimerG_ClockConfig gTIMER_USECClockConfig = {
+    .clockSel    = DL_TIMER_CLOCK_BUSCLK,
+    .divideRatio = DL_TIMER_CLOCK_DIVIDE_1,
+    .prescale    = 39U,
+};
+
+/*
+ * Timer load value (where the counter starts from) is calculated as (timerPeriod * timerClockFreq) - 1
+ * TIMER_USEC_INST_LOAD_VALUE = (65.536 ms * 1000000 Hz) - 1
+ */
+static const DL_TimerG_TimerConfig gTIMER_USECTimerConfig = {
+    .period     = TIMER_USEC_INST_LOAD_VALUE,
+    .timerMode  = DL_TIMER_TIMER_MODE_PERIODIC,
+    .startTimer = DL_TIMER_STOP,
+};
+
+SYSCONFIG_WEAK void SYSCFG_DL_TIMER_USEC_init(void) {
+
+    DL_TimerG_setClockConfig(TIMER_USEC_INST,
+        (DL_TimerG_ClockConfig *) &gTIMER_USECClockConfig);
+
+    DL_TimerG_initTimerMode(TIMER_USEC_INST,
+        (DL_TimerG_TimerConfig *) &gTIMER_USECTimerConfig);
+    DL_TimerG_enableClock(TIMER_USEC_INST);
 
 
 
