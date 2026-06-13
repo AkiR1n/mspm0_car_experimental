@@ -195,22 +195,41 @@ bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 
 
 
+/* Defines for SPI_BMI088 */
+#define SPI_BMI088_INST                                                    SPI1
+#define SPI_BMI088_INST_IRQHandler                              SPI1_IRQHandler
+#define SPI_BMI088_INST_INT_IRQN                                  SPI1_INT_IRQn
+#define GPIO_SPI_BMI088_PICO_PORT                                         GPIOB
+#define GPIO_SPI_BMI088_PICO_PIN                                  DL_GPIO_PIN_8
+#define GPIO_SPI_BMI088_IOMUX_PICO                              (IOMUX_PINCM25)
+#define GPIO_SPI_BMI088_IOMUX_PICO_FUNC              IOMUX_PINCM25_PF_SPI1_PICO
+#define GPIO_SPI_BMI088_POCI_PORT                                         GPIOB
+#define GPIO_SPI_BMI088_POCI_PIN                                  DL_GPIO_PIN_7
+#define GPIO_SPI_BMI088_IOMUX_POCI                              (IOMUX_PINCM24)
+#define GPIO_SPI_BMI088_IOMUX_POCI_FUNC              IOMUX_PINCM24_PF_SPI1_POCI
+/* GPIO configuration for SPI_BMI088 */
+#define GPIO_SPI_BMI088_SCLK_PORT                                         GPIOB
+#define GPIO_SPI_BMI088_SCLK_PIN                                  DL_GPIO_PIN_9
+#define GPIO_SPI_BMI088_IOMUX_SCLK                              (IOMUX_PINCM26)
+#define GPIO_SPI_BMI088_IOMUX_SCLK_FUNC              IOMUX_PINCM26_PF_SPI1_SCLK
+
+
 
 /* Port definition for Pin Group GPIO_MOTOR */
 #define GPIO_MOTOR_PORT                                                  (GPIOB)
 
-/* Defines for PIN_AIN1: GPIOB.9 with pinCMx 26 on package pin 61 */
-#define GPIO_MOTOR_PIN_AIN1_PIN                                  (DL_GPIO_PIN_9)
-#define GPIO_MOTOR_PIN_AIN1_IOMUX                                (IOMUX_PINCM26)
-/* Defines for PIN_AIN2: GPIOB.10 with pinCMx 27 on package pin 62 */
-#define GPIO_MOTOR_PIN_AIN2_PIN                                 (DL_GPIO_PIN_10)
-#define GPIO_MOTOR_PIN_AIN2_IOMUX                                (IOMUX_PINCM27)
-/* Defines for PIN_BIN1: GPIOB.7 with pinCMx 24 on package pin 59 */
-#define GPIO_MOTOR_PIN_BIN1_PIN                                  (DL_GPIO_PIN_7)
-#define GPIO_MOTOR_PIN_BIN1_IOMUX                                (IOMUX_PINCM24)
-/* Defines for PIN_BIN2: GPIOB.6 with pinCMx 23 on package pin 58 */
-#define GPIO_MOTOR_PIN_BIN2_PIN                                  (DL_GPIO_PIN_6)
-#define GPIO_MOTOR_PIN_BIN2_IOMUX                                (IOMUX_PINCM23)
+/* Defines for PIN_AIN1: GPIOB.0 with pinCMx 12 on package pin 47 */
+#define GPIO_MOTOR_PIN_AIN1_PIN                                  (DL_GPIO_PIN_0)
+#define GPIO_MOTOR_PIN_AIN1_IOMUX                                (IOMUX_PINCM12)
+/* Defines for PIN_AIN2: GPIOB.1 with pinCMx 13 on package pin 48 */
+#define GPIO_MOTOR_PIN_AIN2_PIN                                  (DL_GPIO_PIN_1)
+#define GPIO_MOTOR_PIN_AIN2_IOMUX                                (IOMUX_PINCM13)
+/* Defines for PIN_BIN1: GPIOB.23 with pinCMx 51 on package pin 22 */
+#define GPIO_MOTOR_PIN_BIN1_PIN                                 (DL_GPIO_PIN_23)
+#define GPIO_MOTOR_PIN_BIN1_IOMUX                                (IOMUX_PINCM51)
+/* Defines for PIN_BIN2: GPIOB.24 with pinCMx 52 on package pin 23 */
+#define GPIO_MOTOR_PIN_BIN2_PIN                                 (DL_GPIO_PIN_24)
+#define GPIO_MOTOR_PIN_BIN2_IOMUX                                (IOMUX_PINCM52)
 /* Port definition for Pin Group GPIO_ENCODER */
 #define GPIO_ENCODER_PORT                                                (GPIOB)
 
@@ -289,6 +308,18 @@ bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 #define GPIO_Switch_Key_4_PORT                                           (GPIOA)
 #define GPIO_Switch_Key_4_PIN                                   (DL_GPIO_PIN_17)
 #define GPIO_Switch_Key_4_IOMUX                                  (IOMUX_PINCM39)
+/* Port definition for Pin Group GPIO_BMI088 */
+#define GPIO_BMI088_PORT                                                 (GPIOB)
+
+/* Defines for BMI088_ACC_CS: GPIOB.10 with pinCMx 27 on package pin 62 */
+#define GPIO_BMI088_BMI088_ACC_CS_PIN                           (DL_GPIO_PIN_10)
+#define GPIO_BMI088_BMI088_ACC_CS_IOMUX                          (IOMUX_PINCM27)
+/* Defines for BMI088_GYRO_CS: GPIOB.13 with pinCMx 30 on package pin 1 */
+#define GPIO_BMI088_BMI088_GYRO_CS_PIN                          (DL_GPIO_PIN_13)
+#define GPIO_BMI088_BMI088_GYRO_CS_IOMUX                         (IOMUX_PINCM30)
+/* Defines for FLASH_CS: GPIOB.6 with pinCMx 23 on package pin 58 */
+#define GPIO_BMI088_FLASH_CS_PIN                                 (DL_GPIO_PIN_6)
+#define GPIO_BMI088_FLASH_CS_IOMUX                               (IOMUX_PINCM23)
 
 
 /* clang-format on */
@@ -306,6 +337,7 @@ void SYSCFG_DL_I2C_OLED_init(void);
 void SYSCFG_DL_UART0_init(void);
 void SYSCFG_DL_UART_DBG_init(void);
 void SYSCFG_DL_UART_IMU_init(void);
+void SYSCFG_DL_SPI_BMI088_init(void);
 
 
 bool SYSCFG_DL_saveConfiguration(void);

@@ -157,7 +157,7 @@ Dashboard 解析 `mode=...` 状态行和 `imu:` 详细行。常规状态行已�
 ### Python GUI 实时监视器
 
 ```sh
-python3 tools/imu_monitor.py /dev/ttyACM0 115200
+python3 tools/imu_monitor.py /dev/ttyUSB0 115200
 
 # VS Code: Run Task → imu-monitor（弹出串口/波特率选择器）
 ```

@@ -293,10 +293,12 @@
       "type": "pickString",
       "description": "选择串口设备",
       "options": [
+        "/dev/ttyUSB0",
+        "/dev/ttyUSB1",
         "/dev/ttyACM0",
         "/dev/ttyACM1"
       ],
-      "default": "/dev/ttyACM0"
+      "default": "/dev/ttyUSB0"
     },
     {
       "id": "serialBaud",

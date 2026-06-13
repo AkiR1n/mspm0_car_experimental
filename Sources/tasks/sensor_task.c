@@ -1,5 +1,7 @@
 #include "sensor_task.h"
 
+#include <string.h>
+
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -11,8 +13,10 @@
 
 #define SENSOR_TASK_PERIOD_MS  10U
 #define SENSOR_TASK_ENABLE_IMU 1U
+#define SENSOR_TASK_GYRO_Z_ABS_MAX_DPS 450.0f
 
 static const imu_cfg_t k_main_imu_cfg = {
+    .backend = IMU_BACKEND_WIT_UART,
     .auto_calibration = 0u,
     .warmup_ms = 300u,
     .stable_gyro_threshold = 2.0f,
@@ -20,9 +24,51 @@ static const imu_cfg_t k_main_imu_cfg = {
     .estimate_gyro_bias = 0u,
     .apply_dmp_bias = 0u,
     .zero_yaw_on_stable = 1u,
+    .integrate_gyro_yaw = 0u,
+    .gyro_bias_sample_ms = 1000u,
+    .track_gyro_bias = 0u,
+    .gyro_bias_track_threshold_dps = 0.30f,
+    .gyro_bias_track_hold_ms = 1000u,
+    .gyro_bias_track_alpha = 0.005f,
+    .accel_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
+    .accel_axis_sign = { 1, 1, 1 },
+    .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
+    .gyro_axis_sign = { 1, 1, 1 },
     .gyro_z_sign = -1.0f,
     .gyro_sens_override = 0.0f,
 };
+
+static float absf_local(float value)
+{
+    return (value < 0.0f) ? -value : value;
+}
+
+static uint32_t sensor_task_get_imu_faults(const imu_t *imu)
+{
+    uint32_t flags = 0u;
+
+    if (imu == NULL) {
+        return APP_IMU_FAULT_NOT_READY | APP_IMU_FAULT_NOT_STABLE;
+    }
+    if (imu->ready == 0u) {
+        flags |= APP_IMU_FAULT_NOT_READY;
+    }
+    if (imu->stable == 0u) {
+        flags |= APP_IMU_FAULT_NOT_STABLE;
+    }
+    if (imu->bias_committed == 0u) {
+        flags |= APP_IMU_FAULT_BIAS_PENDING;
+    }
+    if (!((imu->yaw_deg >= -181.0f) && (imu->yaw_deg <= 181.0f))) {
+        flags |= APP_IMU_FAULT_YAW_INVALID;
+    }
+    if (imu->gyro_z != imu->gyro_z) {
+        flags |= APP_IMU_FAULT_GYRO_INVALID;
+    } else if (absf_local(imu->gyro_z) > SENSOR_TASK_GYRO_Z_ABS_MAX_DPS) {
+        flags |= APP_IMU_FAULT_GYRO_SATURATED;
+    }
+    return flags;
+}
 
 void sensor_task(void *arg)
 {
@@ -48,6 +94,8 @@ void sensor_task(void *arg)
     for (;;) {
         chassis_feedback_t feedback;
 
+        memset(&feedback, 0, sizeof(feedback));
+
 #if SENSOR_TASK_ENABLE_IMU
         if (imu_initialized == 0u) {
             TickType_t now = xTaskGetTickCount();
@@ -57,7 +105,8 @@ void sensor_task(void *arg)
                 if (Imu_Init(imu, &k_main_imu_cfg) == 0) {
                     imu_initialized = 1u;
                     retry_count = 0u;
-                    uart_printf("sensor: imu init ok\r\n");
+                    uart_printf("sensor: imu init ok backend=%s\r\n",
+                                Imu_BackendName(imu->cfg.backend));
                 } else {
                     ++retry_count;
                     uart_printf("sensor: imu init failed, retry=%u\r\n",
@@ -67,7 +116,10 @@ void sensor_task(void *arg)
             }
         } else {
             Imu_Refresh(imu, SENSOR_TASK_PERIOD_MS);
-            if (imu->ready == 0u) {
+            if ((imu->ready == 0u) &&
+                !((imu->cfg.backend == IMU_BACKEND_BMI088) &&
+                  (imu->cfg.estimate_gyro_bias != 0u) &&
+                  (imu->bias_committed == 0u))) {
                 imu_initialized = 0u;
             }
         }
@@ -97,10 +149,17 @@ void sensor_task(void *arg)
         feedback.right_speed_mps = Encoder_GetSpeedMps(right_encoder);
         feedback.left_count = Encoder_GetCount(left_encoder);
         feedback.right_count = Encoder_GetCount(right_encoder);
+        feedback.imu_backend = (uint8_t)imu->cfg.backend;
         feedback.imu_ready = imu->ready;
         feedback.imu_stable = imu->stable;
+        feedback.imu_bias_committed = imu->bias_committed;
+        feedback.imu_fault_flags = sensor_task_get_imu_faults(imu);
         feedback.yaw_deg = imu->yaw_deg;
+        feedback.yaw_raw_deg = imu->yaw_deg_raw;
+        feedback.yaw_rel_deg = imu->yaw_rel_deg;
         feedback.gyro_z = imu->gyro_z;
+        feedback.gyro_z_raw = imu->gyro_z_raw;
+        feedback.gyro_z_bias = imu->gyro_z_bias;
         feedback.pitch_deg = imu->pitch_deg;
         feedback.roll_deg = imu->roll_deg;
         feedback.accel_x = imu->accel_x;

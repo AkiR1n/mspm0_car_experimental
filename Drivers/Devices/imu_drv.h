@@ -4,7 +4,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef enum {
+    IMU_BACKEND_WIT_UART = 0,
+    IMU_BACKEND_BMI088 = 1,
+} imu_backend_t;
+
+typedef enum {
+    IMU_AXIS_X = 0,
+    IMU_AXIS_Y = 1,
+    IMU_AXIS_Z = 2,
+} imu_axis_t;
+
 typedef struct {
+    imu_backend_t backend;
     uint8_t auto_calibration;
     uint16_t warmup_ms;
     float stable_gyro_threshold;
@@ -12,6 +24,17 @@ typedef struct {
     uint8_t estimate_gyro_bias;
     uint8_t apply_dmp_bias;
     uint8_t zero_yaw_on_stable;
+    uint8_t integrate_gyro_yaw;
+    uint16_t gyro_bias_sample_ms;
+    uint8_t track_gyro_bias;
+    float gyro_bias_track_threshold_dps;
+    uint16_t gyro_bias_track_hold_ms;
+    float gyro_bias_track_alpha;
+    /* body axis i = sensor axis map[i] * sign[i]; sign values are normalized to +/-1. */
+    uint8_t accel_axis_map[3];
+    int8_t accel_axis_sign[3];
+    uint8_t gyro_axis_map[3];
+    int8_t gyro_axis_sign[3];
     float   gyro_z_sign;
     float   gyro_sens_override;
 } imu_cfg_t;
@@ -34,6 +57,9 @@ typedef struct {
     uint8_t bias_committed;
     uint8_t yaw_zeroed;
     uint32_t gyro_bias_sample_count;
+    uint32_t gyro_bias_elapsed_ms;
+    uint32_t gyro_bias_track_still_ms;
+    uint32_t gyro_z_bias_track_still_ms;
     float yaw_deg_raw;
     float yaw_zero_deg;
     float yaw_rel_deg;
@@ -56,5 +82,6 @@ int Imu_Init(imu_t *imu, const imu_cfg_t *cfg);
 void Imu_Refresh(imu_t *imu, uint32_t dt_ms);
 void Imu_SetGyroZSign(imu_t *imu, float sign);
 void Imu_SetGyroSensOverride(imu_t *imu, float sens);
+const char *Imu_BackendName(imu_backend_t backend);
 
 #endif

@@ -1,5 +1,7 @@
 #include "control_task.h"
 
+#include <string.h>
+
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -29,6 +31,8 @@ void control_task(void *arg)
         chassis_feedback_t feedback;
         chassis_command_t command;
         chassis_debug_t debug;
+
+        memset(&debug, 0, sizeof(debug));
 
         app_state_get_feedback(&feedback);
         app_state_get_command(&command);

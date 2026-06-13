@@ -40,9 +40,11 @@
 #define MAIN_BASIC_MIN_SPEED_MPS               0.05f
 #define MAIN_BASIC_MAX_SPEED_MPS               0.70f
 #define MAIN_BASIC_LINE_W_LIMIT_RADPS          2.20f
+#define MAIN_IMU_GYRO_Z_ABS_MAX_DPS            450.0f
 // Positive line controller output currently steers opposite to the installed sensor/chassis orientation.
 #define MAIN_LINE_STEER_SIGN                   (-1.0f)
-// Positive chassis w produces negative IMU yaw on the current hardware.
+// Positive chassis w produces negative WT101 yaw on the previous hardware.
+// BMI088 gyro_z/yaw sign must be revalidated before enabling full-route closed loop.
 #define MAIN_HEADING_STEER_SIGN                (-1.0f)
 #define MAIN_ARC_W_LIMIT_RADPS            1.80f
 #define MAIN_ARC_SEARCH_SPEED_MPS         0.12f
@@ -293,6 +295,15 @@ static float lerpf(float start, float end, float t)
 }
 
 static float apply_line_steer_sign(float w_radps);
+static uint32_t evaluate_imu_faults(const chassis_feedback_t *feedback);
+static void publish_runtime_state(const main_task_ctx_t *ctx,
+                                  app_challenge_info_t *challenge,
+                                  const phase_descriptor_t *phase,
+                                  app_challenge_status_t status);
+static void publish_basic_runtime_state(const main_task_ctx_t *ctx,
+                                        app_phase_action_t action,
+                                        app_challenge_phase_t phase,
+                                        app_challenge_status_t status);
 
 static float wrap_angle_deg(float angle_deg)
 {
@@ -817,6 +828,98 @@ static float apply_heading_steer_sign(float w_radps)
     return MAIN_HEADING_STEER_SIGN * w_radps;
 }
 
+static uint8_t float_is_finite(float value)
+{
+    return isfinite((double)value) ? 1u : 0u;
+}
+
+static uint32_t evaluate_imu_faults(const chassis_feedback_t *feedback)
+{
+    uint32_t flags;
+
+    if (feedback == NULL) {
+        return APP_IMU_FAULT_NOT_READY | APP_IMU_FAULT_NOT_STABLE;
+    }
+    flags = feedback->imu_fault_flags;
+    if (feedback->imu_ready == 0u) {
+        flags |= APP_IMU_FAULT_NOT_READY;
+    }
+    if (feedback->imu_stable == 0u) {
+        flags |= APP_IMU_FAULT_NOT_STABLE;
+    }
+    if (feedback->imu_bias_committed == 0u) {
+        flags |= APP_IMU_FAULT_BIAS_PENDING;
+    }
+    if ((float_is_finite(feedback->yaw_deg) == 0u) ||
+        (feedback->yaw_deg < -181.0f) ||
+        (feedback->yaw_deg > 181.0f)) {
+        flags |= APP_IMU_FAULT_YAW_INVALID;
+    }
+    if (float_is_finite(feedback->gyro_z) == 0u) {
+        flags |= APP_IMU_FAULT_GYRO_INVALID;
+    } else if (absf(feedback->gyro_z) > MAIN_IMU_GYRO_Z_ABS_MAX_DPS) {
+        flags |= APP_IMU_FAULT_GYRO_SATURATED;
+    }
+    return flags;
+}
+
+static uint8_t imu_heading_usable(const chassis_feedback_t *feedback)
+{
+    return (evaluate_imu_faults(feedback) == 0u) ? 1u : 0u;
+}
+
+static void publish_stopped_command_for_imu_fault(main_task_ctx_t *ctx,
+                                                  app_phase_action_t action,
+                                                  app_challenge_phase_t phase,
+                                                  app_challenge_status_t status,
+                                                  chassis_command_t *command)
+{
+    if (ctx != NULL) {
+        ctx->current_v_mps = 0.0f;
+        ctx->target_speed_mps = 0.0f;
+        ctx->heading_error_deg = 0.0f;
+        ctx->state = APP_MAIN_STATE_ALIGN;
+        publish_basic_runtime_state(ctx, action, phase, status);
+    }
+
+    if (command != NULL) {
+        command->stop = 1u;
+        command->enable_closed_loop = 0u;
+        command->v_mps = 0.0f;
+        command->w_radps = 0.0f;
+        app_state_set_command(command);
+    }
+}
+
+static uint8_t stop_for_imu_fault_if_needed(main_task_ctx_t *ctx,
+                                            line_controller_t *line_controller,
+                                            yaw_controller_t *yaw_controller,
+                                            const phase_descriptor_t *phase,
+                                            app_challenge_info_t *challenge,
+                                            chassis_command_t *command,
+                                            uint32_t imu_fault_flags)
+{
+    if ((ctx == NULL) || (command == NULL) || (imu_fault_flags == 0u)) {
+        return 0u;
+    }
+
+    command->stop = 1u;
+    command->enable_closed_loop = 0u;
+    command->v_mps = 0.0f;
+    command->w_radps = 0.0f;
+    ctx->current_v_mps = 0.0f;
+    ctx->target_speed_mps = 0.0f;
+    ctx->heading_error_deg = 0.0f;
+    ctx->state = APP_MAIN_STATE_ALIGN;
+    LineController_Reset(line_controller);
+    YawController_Reset(yaw_controller);
+    if ((phase != NULL) && (challenge != NULL)) {
+        publish_runtime_state(ctx, challenge, phase, APP_CHALLENGE_STATUS_ALIGN);
+    }
+    app_state_set_command(command);
+    return 1u;
+}
+
 static float geometry_to_imu_heading_deg(float geometry_heading_deg)
 {
     return wrap_angle_deg(MAIN_FIELD_TO_IMU_YAW_SIGN * geometry_heading_deg);
@@ -1023,7 +1126,7 @@ static float run_gap_traverse(main_task_ctx_t *ctx,
 {
     float heading_term = 0.0f;
 
-    if ((feedback->imu_ready != 0u) && (feedback->imu_stable != 0u)) {
+    if (imu_heading_usable(feedback) != 0u) {
         ctx->heading_error_deg = wrap_angle_deg(ctx->hold_heading_deg - feedback->yaw_deg);
         heading_term = YawController_Update(yaw_controller,
                                             ctx->hold_heading_deg,
@@ -1121,7 +1224,7 @@ static uint8_t run_final_a_heading_align(main_task_ctx_t *ctx,
     ctx->hold_heading_deg = target_heading_deg;
     ctx->geometry_heading_deg = phase->geometry_heading_deg;
 
-    if ((feedback->imu_ready == 0u) || (feedback->imu_stable == 0u)) {
+    if (imu_heading_usable(feedback) == 0u) {
         ctx->heading_error_deg = 0.0f;
         YawController_Reset(yaw_controller);
         return 1u;
@@ -1214,7 +1317,7 @@ static uint8_t run_arc_exit_heading_align(main_task_ctx_t *ctx,
         w_limit_radps = MAIN_ARC_Q4_A_EXIT_ALIGN_W_LIMIT_RADPS;
     }
 
-    if ((feedback->imu_ready == 0u) || (feedback->imu_stable == 0u)) {
+    if (imu_heading_usable(feedback) == 0u) {
         ctx->heading_error_deg = 0.0f;
         YawController_Reset(yaw_controller);
         return 1u;
@@ -1315,7 +1418,7 @@ static float update_heading_hold(main_task_ctx_t *ctx,
                                  yaw_controller_t *yaw_controller,
                                  const chassis_feedback_t *feedback)
 {
-    if ((feedback->imu_ready != 0u) && (feedback->imu_stable != 0u)) {
+    if (imu_heading_usable(feedback) != 0u) {
         float pid_target;
 
         ctx->heading_error_deg = wrap_angle_deg(ctx->hold_heading_deg - feedback->yaw_deg);
@@ -1458,6 +1561,8 @@ void main_task(void *arg)
         mode = app_state_get_mode();
 
         if ((mode == APP_MODE_STRAIGHT_TEST) || (mode == APP_MODE_LINE_TEST)) {
+            uint32_t imu_fault_flags = evaluate_imu_faults(&feedback);
+
             if ((ctx.active == 0u) || (ctx.active_mode != mode)) {
                 enter_basic_mode(&ctx,
                                  mode,
@@ -1468,6 +1573,15 @@ void main_task(void *arg)
             }
 
             if (mode == APP_MODE_STRAIGHT_TEST) {
+                if (imu_fault_flags != 0u) {
+                    publish_stopped_command_for_imu_fault(&ctx,
+                                                          APP_PHASE_ACTION_GAP_TRAVERSE,
+                                                          APP_CHALLENGE_PHASE_GAP_AB,
+                                                          APP_CHALLENGE_STATUS_ALIGN,
+                                                          &command);
+                    vTaskDelayUntil(&next, pdMS_TO_TICKS(MAIN_TASK_PERIOD_MS));
+                    continue;
+                }
                 run_basic_straight(&ctx,
                                    yaw_controller,
                                    &feedback,
@@ -1532,6 +1646,14 @@ void main_task(void *arg)
                 vTaskDelayUntil(&next, pdMS_TO_TICKS(MAIN_TASK_PERIOD_MS));
                 continue;
             }
+            if (evaluate_imu_faults(&feedback) != 0u) {
+                command.stop = 1u;
+                command.enable_closed_loop = 0u;
+                app_state_set_command(&command);
+                ctx.active = 0u;
+                vTaskDelayUntil(&next, pdMS_TO_TICKS(MAIN_TASK_PERIOD_MS));
+                continue;
+            }
             ctx.field_yaw_offset_deg =
                 wrap_angle_deg(feedback.yaw_deg -
                                geometry_to_imu_heading_deg(first_phase->geometry_heading_deg));
@@ -1549,6 +1671,17 @@ void main_task(void *arg)
 
         command.stop = 0u;
         command.enable_closed_loop = 1u;
+
+        if (stop_for_imu_fault_if_needed(&ctx,
+                                         line_controller,
+                                         yaw_controller,
+                                         phase,
+                                         &challenge,
+                                         &command,
+                                         evaluate_imu_faults(&feedback)) != 0u) {
+            vTaskDelayUntil(&next, pdMS_TO_TICKS(MAIN_TASK_PERIOD_MS));
+            continue;
+        }
 
         switch (phase->action) {
         case APP_PHASE_ACTION_ALIGN_START:

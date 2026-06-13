@@ -42,6 +42,7 @@
 
 DL_TimerA_backupConfig gPWM_MOTORBackup;
 DL_TimerA_backupConfig gTIMER_CALCBackup;
+DL_SPI_backupConfig gSPI_BMI088Backup;
 
 /*
  *  ======== SYSCFG_DL_init ========
@@ -60,10 +61,12 @@ SYSCONFIG_WEAK void SYSCFG_DL_init(void)
     SYSCFG_DL_UART0_init();
     SYSCFG_DL_UART_DBG_init();
     SYSCFG_DL_UART_IMU_init();
+    SYSCFG_DL_SPI_BMI088_init();
     /* Ensure backup structures have no valid state */
 	gPWM_MOTORBackup.backupRdy 	= false;
 	gTIMER_CALCBackup.backupRdy 	= false;
 
+	gSPI_BMI088Backup.backupRdy 	= false;
 
 }
 /*
@@ -76,6 +79,7 @@ SYSCONFIG_WEAK bool SYSCFG_DL_saveConfiguration(void)
 
 	retStatus &= DL_TimerA_saveConfiguration(PWM_MOTOR_INST, &gPWM_MOTORBackup);
 	retStatus &= DL_TimerA_saveConfiguration(TIMER_CALC_INST, &gTIMER_CALCBackup);
+	retStatus &= DL_SPI_saveConfiguration(SPI_BMI088_INST, &gSPI_BMI088Backup);
 
     return retStatus;
 }
@@ -87,6 +91,7 @@ SYSCONFIG_WEAK bool SYSCFG_DL_restoreConfiguration(void)
 
 	retStatus &= DL_TimerA_restoreConfiguration(PWM_MOTOR_INST, &gPWM_MOTORBackup, false);
 	retStatus &= DL_TimerA_restoreConfiguration(TIMER_CALC_INST, &gTIMER_CALCBackup, false);
+	retStatus &= DL_SPI_restoreConfiguration(SPI_BMI088_INST, &gSPI_BMI088Backup);
 
     return retStatus;
 }
@@ -102,6 +107,7 @@ SYSCONFIG_WEAK void SYSCFG_DL_initPower(void)
     DL_UART_Main_reset(UART0_INST);
     DL_UART_Main_reset(UART_DBG_INST);
     DL_UART_Main_reset(UART_IMU_INST);
+    DL_SPI_reset(SPI_BMI088_INST);
 
     DL_GPIO_enablePower(GPIOA);
     DL_GPIO_enablePower(GPIOB);
@@ -112,6 +118,7 @@ SYSCONFIG_WEAK void SYSCFG_DL_initPower(void)
     DL_UART_Main_enablePower(UART0_INST);
     DL_UART_Main_enablePower(UART_DBG_INST);
     DL_UART_Main_enablePower(UART_IMU_INST);
+    DL_SPI_enablePower(SPI_BMI088_INST);
     delay_cycles(POWER_STARTUP_DELAY);
 }
 
@@ -156,6 +163,13 @@ SYSCONFIG_WEAK void SYSCFG_DL_GPIO_init(void)
         GPIO_UART_IMU_IOMUX_TX, GPIO_UART_IMU_IOMUX_TX_FUNC);
     DL_GPIO_initPeripheralInputFunction(
         GPIO_UART_IMU_IOMUX_RX, GPIO_UART_IMU_IOMUX_RX_FUNC);
+
+    DL_GPIO_initPeripheralOutputFunction(
+        GPIO_SPI_BMI088_IOMUX_SCLK, GPIO_SPI_BMI088_IOMUX_SCLK_FUNC);
+    DL_GPIO_initPeripheralOutputFunction(
+        GPIO_SPI_BMI088_IOMUX_PICO, GPIO_SPI_BMI088_IOMUX_PICO_FUNC);
+    DL_GPIO_initPeripheralInputFunction(
+        GPIO_SPI_BMI088_IOMUX_POCI, GPIO_SPI_BMI088_IOMUX_POCI_FUNC);
 
     DL_GPIO_initDigitalOutput(GPIO_MOTOR_PIN_AIN1_IOMUX);
 
@@ -231,6 +245,12 @@ SYSCONFIG_WEAK void SYSCFG_DL_GPIO_init(void)
 		 DL_GPIO_INVERSION_DISABLE, DL_GPIO_RESISTOR_PULL_UP,
 		 DL_GPIO_HYSTERESIS_DISABLE, DL_GPIO_WAKEUP_DISABLE);
 
+    DL_GPIO_initDigitalOutput(GPIO_BMI088_BMI088_ACC_CS_IOMUX);
+
+    DL_GPIO_initDigitalOutput(GPIO_BMI088_BMI088_GYRO_CS_IOMUX);
+
+    DL_GPIO_initDigitalOutput(GPIO_BMI088_FLASH_CS_IOMUX);
+
     DL_GPIO_clearPins(GPIOA, GPIO_LED_PIN_1_PIN |
 		GPIO_LED_PIN_2_PIN);
     DL_GPIO_enableOutput(GPIOA, GPIO_LED_PIN_1_PIN |
@@ -240,11 +260,17 @@ SYSCONFIG_WEAK void SYSCFG_DL_GPIO_init(void)
 		GPIO_MOTOR_PIN_BIN1_PIN |
 		GPIO_MOTOR_PIN_BIN2_PIN |
 		GPIO_LED_PIN_BEEP_PIN);
+    DL_GPIO_setPins(GPIOB, GPIO_BMI088_BMI088_ACC_CS_PIN |
+		GPIO_BMI088_BMI088_GYRO_CS_PIN |
+		GPIO_BMI088_FLASH_CS_PIN);
     DL_GPIO_enableOutput(GPIOB, GPIO_MOTOR_PIN_AIN1_PIN |
 		GPIO_MOTOR_PIN_AIN2_PIN |
 		GPIO_MOTOR_PIN_BIN1_PIN |
 		GPIO_MOTOR_PIN_BIN2_PIN |
-		GPIO_LED_PIN_BEEP_PIN);
+		GPIO_LED_PIN_BEEP_PIN |
+		GPIO_BMI088_BMI088_ACC_CS_PIN |
+		GPIO_BMI088_BMI088_GYRO_CS_PIN |
+		GPIO_BMI088_FLASH_CS_PIN);
     DL_GPIO_setLowerPinsPolarity(GPIOB, DL_GPIO_PIN_11_EDGE_RISE_FALL |
 		DL_GPIO_PIN_4_EDGE_RISE_FALL |
 		DL_GPIO_PIN_12_EDGE_RISE_FALL |
@@ -591,7 +617,6 @@ SYSCONFIG_WEAK void SYSCFG_DL_UART_DBG_init(void)
 
     DL_UART_Main_enable(UART_DBG_INST);
 }
-
 static const DL_UART_Main_ClockConfig gUART_IMUClockConfig = {
     .clockSel    = DL_UART_MAIN_CLOCK_BUSCLK,
     .divideRatio = DL_UART_MAIN_CLOCK_DIVIDE_RATIO_1
@@ -627,3 +652,36 @@ SYSCONFIG_WEAK void SYSCFG_DL_UART_IMU_init(void)
 
     DL_UART_Main_enable(UART_IMU_INST);
 }
+
+static const DL_SPI_Config gSPI_BMI088_config = {
+    .mode        = DL_SPI_MODE_CONTROLLER,
+    .frameFormat = DL_SPI_FRAME_FORMAT_MOTO3_POL1_PHA1,
+    .parity      = DL_SPI_PARITY_NONE,
+    .dataSize    = DL_SPI_DATA_SIZE_8,
+    .bitOrder    = DL_SPI_BIT_ORDER_MSB_FIRST,
+};
+
+static const DL_SPI_ClockConfig gSPI_BMI088_clockConfig = {
+    .clockSel    = DL_SPI_CLOCK_BUSCLK,
+    .divideRatio = DL_SPI_CLOCK_DIVIDE_RATIO_1
+};
+
+SYSCONFIG_WEAK void SYSCFG_DL_SPI_BMI088_init(void) {
+    DL_SPI_setClockConfig(SPI_BMI088_INST, (DL_SPI_ClockConfig *) &gSPI_BMI088_clockConfig);
+
+    DL_SPI_init(SPI_BMI088_INST, (DL_SPI_Config *) &gSPI_BMI088_config);
+
+    /* Configure Controller mode */
+    /*
+     * Set the bit rate clock divider to generate the serial output clock
+     *     outputBitRate = (spiInputClock) / ((1 + SCR) * 2)
+     *     1000000 = (80000000)/((1 + 39) * 2)
+     */
+    DL_SPI_setBitRateSerialClockDivider(SPI_BMI088_INST, 39);
+    /* Set RX and TX FIFO threshold levels */
+    DL_SPI_setFIFOThreshold(SPI_BMI088_INST, DL_SPI_RX_FIFO_LEVEL_1_2_FULL, DL_SPI_TX_FIFO_LEVEL_1_2_EMPTY);
+
+    /* Enable module */
+    DL_SPI_enable(SPI_BMI088_INST);
+}
+

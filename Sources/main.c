@@ -4,6 +4,8 @@
 #include "uart_printf.h"
 
 #include "app_state.h"
+#include "bmi088_debug_task.h"
+#include "bt_uart.h"
 #include "control_task.h"
 #include "main_task.h"
 #include "signal_driver.h"
@@ -11,6 +13,8 @@
 #include "oled_task.h"
 #include "sensor_task.h"
 #include "test_task.h"
+
+#define APP_BMI088_BRINGUP_ONLY  1
 
 static void configure_uart_rx_idle_pullups(void)
 {
@@ -65,6 +69,12 @@ int main(void)
 {
     SYSCFG_DL_init();
     configure_uart_rx_idle_pullups();
+    bt_uart_init();
+
+#if APP_BMI088_BRINGUP_ONLY
+    uart_printf("\r\nboot: BMI088 bring-up only mode\r\n");
+    create_task_or_halt(bmi088_debug_task, "bmi088", 768, 3);
+#else
     app_state_init();
     signal_driver_init();
 
@@ -74,6 +84,7 @@ int main(void)
     create_task_or_halt(signal_task,  "signal",  256, 1);
     create_task_or_halt(test_task,    "test",    512, 2);
     create_task_or_halt(oled_task,    "oled",    384, 1);
+#endif
 
     vTaskStartScheduler();
     uart_printf("\r\n!!! vTaskStartScheduler returned !!!\r\n");

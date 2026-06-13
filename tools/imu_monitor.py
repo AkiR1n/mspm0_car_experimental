@@ -6,7 +6,7 @@ Connects to serial, enables IMU-only mode, and plots yaw / gyro / accel in real 
 Usage:
     python tools/imu_monitor.py [port] [baud]
 
-Default: /dev/ttyACM0 @ 115200 (CMSIS-DAP VCOM)
+Default: /dev/ttyUSB0 @ 115200
 """
 
 import sys
@@ -25,12 +25,14 @@ import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 
 # ── Config ────────────────────────────────────────────────────────
-WINDOW_POINTS = 300          # history points shown
-PLOT_INTERVAL_MS = 50        # matplotlib update interval
+WINDOW_POINTS = 120          # history points shown
+PLOT_INTERVAL_MS = 33        # matplotlib update interval
 DATA_TIMEOUT_S = 2.0         # warn if no data for this long
 MAX_YAW_LINES = 2            # how many full rotations before yaw line wraps
 RECONNECT_INTERVAL_S = 2.0   # serial reconnect interval
 IMU_COMMAND_RETRY_S = 1.5    # resend imu,<period> if no imu data arrives
+SERIAL_DRAIN_BUDGET = 65536  # bytes to drain per GUI frame before dropping backlog
+PLOT_WINDOW_S = 6.0          # shorter window keeps redraw latency low
 
 # ── Parse IMU line ────────────────────────────────────────────────
 _RE_IMU = re.compile(r"imu:\s+")
@@ -107,7 +109,7 @@ class SerialReader:
         self._last_connect_attempt = now
 
         try:
-            self._ser = serial.Serial(self.port, self.baud, timeout=0.1)
+            self._ser = serial.Serial(self.port, self.baud, timeout=0)
             self._buf = b""
             self._imu_active = False
             self.status = "connected"
@@ -173,24 +175,40 @@ class SerialReader:
             self._disconnect(str(e))
             return False
 
-    def _drain_buffer(self, check_imu_ack: bool = False):
-        """Read available data without blocking long."""
+    def _drain_buffer(self, check_imu_ack: bool = False, max_bytes: int = SERIAL_DRAIN_BUDGET):
+        """Read all currently available data so the GUI does not display stale backlog."""
         if self._ser is None:
             return
         try:
-            chunk = self._ser.read(256)
-            if chunk:
+            total = 0
+            while total < max_bytes:
+                waiting = self._ser.in_waiting
+                if waiting <= 0:
+                    break
+                chunk = self._ser.read(min(waiting, 4096, max_bytes - total))
+                if not chunk:
+                    break
+                total += len(chunk)
                 self._buf += chunk
-                while b"\n" in self._buf:
-                    line_bytes, self._buf = self._buf.split(b"\n", 1)
-                    line = line_bytes.decode("ascii", errors="replace").strip()
-                    if check_imu_ack and "imu=on" in line:
-                        self._imu_active = True
-                    fields = parse_imu_line(line)
-                    if fields:
-                        self.data.append(fields)
-                        self._last_line_time = time.time()
-                        self.status = "streaming"
+
+            if len(self._buf) > max_bytes:
+                last_newline = self._buf.rfind(b"\n")
+                if last_newline >= 0:
+                    self._buf = self._buf[last_newline + 1:]
+                else:
+                    self._buf = self._buf[-4096:]
+                self.status = "streaming (dropped backlog)"
+
+            while b"\n" in self._buf:
+                line_bytes, self._buf = self._buf.split(b"\n", 1)
+                line = line_bytes.decode("ascii", errors="replace").strip()
+                if check_imu_ack and "imu=on" in line:
+                    self._imu_active = True
+                fields = parse_imu_line(line)
+                if fields:
+                    self.data.append(fields)
+                    self._last_line_time = time.time()
+                    self.status = "streaming"
         except (OSError, serial.SerialException) as e:
             self._disconnect(str(e))
 
@@ -288,9 +306,18 @@ class ImuPlot:
         self.ax_compass.set_yticks([])
         self.line_compass, = self.ax_compass.plot([], [], color="#ff9800", linewidth=2.5)
         self.arrow_compass, = self.ax_compass.plot([], [], color="#ff5722", linewidth=2.5, marker="o", markersize=4)
+        self.yaw_value_text = self.ax_compass.text(
+            0.5, -0.16, "0.0 deg",
+            transform=self.ax_compass.transAxes,
+            ha="center",
+            va="center",
+            fontsize=18,
+            fontweight="bold",
+            color="#ff9800",
+        )
 
         # ── Status text ──
-        self.ax_status = self.fig.add_subplot(gs[1:, 2])
+        self.ax_status = self.fig.add_subplot(gs[2, 2])
         self.ax_status.axis("off")
         self.status_text = self.ax_status.text(
             0.05, 0.95, "", transform=self.ax_status.transAxes,
@@ -339,7 +366,7 @@ class ImuPlot:
         yaw_arr = np.array(data.yaw)
         if len(yaw_arr) > 1:
             self.ax_yaw.set_ylim(yaw_arr.min() - 3, yaw_arr.max() + 3)
-        self.ax_yaw.set_xlim(max(0, t[-1] - 15), max(t[-1], 15) + 1)
+        self.ax_yaw.set_xlim(max(0, t[-1] - PLOT_WINDOW_S), max(t[-1], PLOT_WINDOW_S) + 0.5)
 
         # ── Gyro Z ──
         self.line_gz.set_data(t, data.gz)
@@ -347,7 +374,7 @@ class ImuPlot:
         if len(gz_arr) > 1:
             gz_range = max(abs(gz_arr.min()), abs(gz_arr.max()), 1.0) * 1.3
             self.ax_gz.set_ylim(-gz_range, gz_range)
-        self.ax_gz.set_xlim(max(0, t[-1] - 15), max(t[-1], 15) + 1)
+        self.ax_gz.set_xlim(max(0, t[-1] - PLOT_WINDOW_S), max(t[-1], PLOT_WINDOW_S) + 0.5)
 
         # ── Accel ──
         self.line_ax.set_data(t, data.ax)
@@ -359,7 +386,7 @@ class ImuPlot:
             acc_range = max(acc_max - acc_min, 1.0) * 0.6
             mid = (acc_min + acc_max) / 2
             self.ax_acc.set_ylim(mid - acc_range, mid + acc_range)
-        self.ax_acc.set_xlim(max(0, t[-1] - 15), max(t[-1], 15) + 1)
+        self.ax_acc.set_xlim(max(0, t[-1] - PLOT_WINDOW_S), max(t[-1], PLOT_WINDOW_S) + 0.5)
 
         # ── Gyro X/Y ──
         self.line_gx.set_data(t, data.gx)
@@ -368,13 +395,14 @@ class ImuPlot:
         if len(all_gxy) > 1:
             gxy_max = max(abs(min(all_gxy)), abs(max(all_gxy)), 1.0) * 1.3
             self.ax_gxy.set_ylim(-gxy_max, gxy_max)
-        self.ax_gxy.set_xlim(max(0, t[-1] - 15), max(t[-1], 15) + 1)
+        self.ax_gxy.set_xlim(max(0, t[-1] - PLOT_WINDOW_S), max(t[-1], PLOT_WINDOW_S) + 0.5)
 
         # ── Compass ──
         current_yaw = data.yaw[-1] if data.yaw else 0.0
         rad = np.radians(current_yaw)
         self.line_compass.set_data([0, rad], [0, 0.85])
         self.arrow_compass.set_data([rad], [0.9])
+        self.yaw_value_text.set_text(f"{current_yaw:.1f} deg")
 
         # ── Status text ──
         stale = reader.stale_sec()
@@ -412,7 +440,7 @@ class ImuPlot:
 
         return (self.line_yaw, self.line_gz, self.line_ax, self.line_ay, self.line_az,
                 self.line_gx, self.line_gy, self.line_compass, self.arrow_compass,
-                self.status_text)
+                self.yaw_value_text, self.status_text)
 
 # ── Main ──────────────────────────────────────────────────────────
 def connect_serial(port: str, baud: int, auto_imu: bool, retry: bool) -> SerialReader:
@@ -426,8 +454,8 @@ def connect_serial(port: str, baud: int, auto_imu: bool, retry: bool) -> SerialR
 
 def main():
     parser = argparse.ArgumentParser(description="IMU real-time monitor")
-    parser.add_argument("port", nargs="?", default="/dev/ttyACM0",
-                        help="Serial port (default: /dev/ttyACM0)")
+    parser.add_argument("port", nargs="?", default="/dev/ttyUSB0",
+                        help="Serial port (default: /dev/ttyUSB0)")
     parser.add_argument("baud", nargs="?", type=int, default=115200,
                         help="Baud rate (default: 115200)")
     parser.add_argument("--no-send-imu", action="store_true",

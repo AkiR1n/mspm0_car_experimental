@@ -1,8 +1,18 @@
 #include "imu_drv.h"
 
+#include "bmi088_drv.h"
 #include "wit_imu_uart.h"
 
+#define IMU_AXIS_COUNT                                      (3u)
+#define IMU_BMI088_DEFAULT_GYRO_BIAS_SAMPLE_MS             (1000u)
+#define IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_THRESHOLD_DPS   (0.30f)
+#define IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_HOLD_MS         (1000u)
+#define IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_ALPHA           (0.005f)
+#define IMU_BMI088_MAX_GYRO_BIAS_TRACK_ALPHA               (0.05f)
+#define IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS           (65.536f)
+
 const imu_cfg_t IMU_CONFIG_DEFAULT = {
+    .backend = IMU_BACKEND_WIT_UART,
     .auto_calibration = 0u,
     .warmup_ms = 300u,
     .stable_gyro_threshold = 2.0f,
@@ -10,9 +20,21 @@ const imu_cfg_t IMU_CONFIG_DEFAULT = {
     .estimate_gyro_bias = 0u,
     .apply_dmp_bias = 0u,
     .zero_yaw_on_stable = 1u,
+    .integrate_gyro_yaw = 0u,
+    .gyro_bias_sample_ms = IMU_BMI088_DEFAULT_GYRO_BIAS_SAMPLE_MS,
+    .track_gyro_bias = 0u,
+    .gyro_bias_track_threshold_dps = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_THRESHOLD_DPS,
+    .gyro_bias_track_hold_ms = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_HOLD_MS,
+    .gyro_bias_track_alpha = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_ALPHA,
+    .accel_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
+    .accel_axis_sign = { 1, 1, 1 },
+    .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
+    .gyro_axis_sign = { 1, 1, 1 },
     .gyro_z_sign = -1.0f,
     .gyro_sens_override = 0.0f,
 };
+
+static uint32_t s_wit_last_sample_seq;
 
 static float Imu_WrapAngleDeg(float angle_deg)
 {
@@ -28,6 +50,106 @@ static float Imu_WrapAngleDeg(float angle_deg)
 static float Imu_AbsFloat(float value)
 {
     return (value >= 0.0f) ? value : -value;
+}
+
+static float Imu_MaxAbs3(const float value[IMU_AXIS_COUNT])
+{
+    float max_value = Imu_AbsFloat(value[0]);
+    float abs_value = Imu_AbsFloat(value[1]);
+
+    if (abs_value > max_value) {
+        max_value = abs_value;
+    }
+    abs_value = Imu_AbsFloat(value[2]);
+    if (abs_value > max_value) {
+        max_value = abs_value;
+    }
+    return max_value;
+}
+
+static int8_t Imu_NormalizeAxisSign(int8_t sign)
+{
+    return (sign < 0) ? -1 : 1;
+}
+
+static uint8_t Imu_AxisMapIsValid(const uint8_t map[IMU_AXIS_COUNT])
+{
+    uint8_t seen[IMU_AXIS_COUNT] = { 0u, 0u, 0u };
+    uint8_t i;
+
+    for (i = 0u; i < IMU_AXIS_COUNT; ++i) {
+        if (map[i] >= IMU_AXIS_COUNT) {
+            return 0u;
+        }
+        if (seen[map[i]] != 0u) {
+            return 0u;
+        }
+        seen[map[i]] = 1u;
+    }
+
+    return 1u;
+}
+
+static void Imu_SetIdentityAxisConfig(uint8_t map[IMU_AXIS_COUNT], int8_t sign[IMU_AXIS_COUNT])
+{
+    map[0] = IMU_AXIS_X;
+    map[1] = IMU_AXIS_Y;
+    map[2] = IMU_AXIS_Z;
+    sign[0] = 1;
+    sign[1] = 1;
+    sign[2] = 1;
+}
+
+static void Imu_NormalizeAxisConfig(uint8_t map[IMU_AXIS_COUNT], int8_t sign[IMU_AXIS_COUNT])
+{
+    uint8_t i;
+
+    if (Imu_AxisMapIsValid(map) == 0u) {
+        Imu_SetIdentityAxisConfig(map, sign);
+        return;
+    }
+
+    for (i = 0u; i < IMU_AXIS_COUNT; ++i) {
+        sign[i] = Imu_NormalizeAxisSign(sign[i]);
+    }
+}
+
+static void Imu_NormalizeConfig(imu_cfg_t *cfg)
+{
+    if (cfg == NULL) {
+        return;
+    }
+
+    Imu_NormalizeAxisConfig(cfg->accel_axis_map, cfg->accel_axis_sign);
+    Imu_NormalizeAxisConfig(cfg->gyro_axis_map, cfg->gyro_axis_sign);
+
+    if (cfg->gyro_bias_sample_ms == 0u) {
+        cfg->gyro_bias_sample_ms = IMU_BMI088_DEFAULT_GYRO_BIAS_SAMPLE_MS;
+    }
+    if (cfg->gyro_bias_track_threshold_dps <= 0.0f) {
+        cfg->gyro_bias_track_threshold_dps = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_THRESHOLD_DPS;
+    }
+    if (cfg->gyro_bias_track_hold_ms == 0u) {
+        cfg->gyro_bias_track_hold_ms = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_HOLD_MS;
+    }
+    if (cfg->gyro_bias_track_alpha <= 0.0f) {
+        cfg->gyro_bias_track_alpha = IMU_BMI088_DEFAULT_GYRO_BIAS_TRACK_ALPHA;
+    } else if (cfg->gyro_bias_track_alpha > IMU_BMI088_MAX_GYRO_BIAS_TRACK_ALPHA) {
+        cfg->gyro_bias_track_alpha = IMU_BMI088_MAX_GYRO_BIAS_TRACK_ALPHA;
+    }
+    cfg->gyro_z_sign = (cfg->gyro_z_sign < 0.0f) ? -1.0f : 1.0f;
+}
+
+static void Imu_MapVector(const float sensor[IMU_AXIS_COUNT],
+                          const uint8_t map[IMU_AXIS_COUNT],
+                          const int8_t sign[IMU_AXIS_COUNT],
+                          float body[IMU_AXIS_COUNT])
+{
+    uint8_t i;
+
+    for (i = 0u; i < IMU_AXIS_COUNT; ++i) {
+        body[i] = sensor[map[i]] * (float)sign[i];
+    }
 }
 
 static void Imu_ResetData(imu_t *imu)
@@ -51,6 +173,9 @@ static void Imu_ResetData(imu_t *imu)
     imu->bias_committed = 1u;
     imu->yaw_zeroed = 0u;
     imu->gyro_bias_sample_count = 0u;
+    imu->gyro_bias_elapsed_ms = 0u;
+    imu->gyro_bias_track_still_ms = 0u;
+    imu->gyro_z_bias_track_still_ms = 0u;
     imu->yaw_zero_deg = 0.0f;
     imu->gyro_sens_lsb_per_dps = 0.0f;
     imu->gyro_x_bias = 0.0f;
@@ -64,14 +189,9 @@ static void Imu_ResetData(imu_t *imu)
     imu->gyro_z_bias_accum = 0.0f;
 }
 
-int Imu_Init(imu_t *imu, const imu_cfg_t *cfg)
+static int Imu_InitWitUart(imu_t *imu)
 {
-    if (imu == NULL) {
-        return -1;
-    }
-
-    imu->cfg = (cfg != NULL) ? *cfg : IMU_CONFIG_DEFAULT;
-    Imu_ResetData(imu);
+    s_wit_last_sample_seq = 0u;
     WitImuUart_Init();
 
     /* UART is initialized here; ready becomes true after the first valid frame. */
@@ -79,27 +199,63 @@ int Imu_Init(imu_t *imu, const imu_cfg_t *cfg)
     return 0;
 }
 
-void Imu_Refresh(imu_t *imu, uint32_t dt_ms)
+static int Imu_InitBmi088(imu_t *imu)
 {
-    static uint32_t s_last_sample_seq;
+    int rslt = Bmi088_Init();
+
+    if (rslt != 0) {
+        imu->ready = 0u;
+        return rslt;
+    }
+
+    imu->ready = 1u;
+    imu->stable = 0u;
+    imu->stable_ms = 0u;
+    imu->stable_hold_accum_ms = 0u;
+    imu->bias_committed = (imu->cfg.estimate_gyro_bias != 0u) ? 0u : 1u;
+    imu->gyro_sens_lsb_per_dps =
+        (imu->cfg.gyro_sens_override > 0.0f) ?
+            imu->cfg.gyro_sens_override :
+            IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
+    return 0;
+}
+
+int Imu_Init(imu_t *imu, const imu_cfg_t *cfg)
+{
+    if (imu == NULL) {
+        return -1;
+    }
+
+    imu->cfg = (cfg != NULL) ? *cfg : IMU_CONFIG_DEFAULT;
+    Imu_NormalizeConfig(&imu->cfg);
+    Imu_ResetData(imu);
+
+    switch (imu->cfg.backend) {
+    case IMU_BACKEND_BMI088:
+        return Imu_InitBmi088(imu);
+    case IMU_BACKEND_WIT_UART:
+    default:
+        imu->cfg.backend = IMU_BACKEND_WIT_UART;
+        return Imu_InitWitUart(imu);
+    }
+}
+
+static void Imu_RefreshWitUart(imu_t *imu, uint32_t dt_ms)
+{
     wit_imu_sample_t sample;
     uint8_t have_sample;
     uint8_t fresh_sample;
     float raw_relative_yaw;
     float abs_gyro_z;
 
-    if (imu == NULL) {
-        return;
-    }
-
     imu->uptime_ms += dt_ms;
 
     have_sample = WitImuUart_ReadLatest(&sample);
-    fresh_sample = ((have_sample != 0u) && (sample.sample_seq != s_last_sample_seq)) ? 1u : 0u;
+    fresh_sample = ((have_sample != 0u) && (sample.sample_seq != s_wit_last_sample_seq)) ? 1u : 0u;
     if (fresh_sample == 0u) {
         return;
     }
-    s_last_sample_seq = sample.sample_seq;
+    s_wit_last_sample_seq = sample.sample_seq;
 
     imu->ready = ((sample.has_angle != 0u) || (sample.has_gyro != 0u)) ? 1u : 0u;
     if (sample.has_angle != 0u) {
@@ -145,6 +301,161 @@ void Imu_Refresh(imu_t *imu, uint32_t dt_ms)
     }
 }
 
+static void Imu_RefreshBmi088(imu_t *imu, uint32_t dt_ms)
+{
+    bmi088_sample_t sample;
+    float accel_body[IMU_AXIS_COUNT];
+    float gyro_body[IMU_AXIS_COUNT];
+    float gyro_corrected[IMU_AXIS_COUNT];
+    int rslt;
+
+    imu->uptime_ms += dt_ms;
+
+    rslt = Bmi088_ReadRaw(&sample);
+    if (rslt != 0) {
+        imu->ready = 0u;
+        return;
+    }
+
+    Imu_MapVector(sample.accel_mps2,
+                  imu->cfg.accel_axis_map,
+                  imu->cfg.accel_axis_sign,
+                  accel_body);
+    Imu_MapVector(sample.gyro_dps,
+                  imu->cfg.gyro_axis_map,
+                  imu->cfg.gyro_axis_sign,
+                  gyro_body);
+    gyro_body[2] *= imu->cfg.gyro_z_sign;
+    if ((imu->cfg.gyro_sens_override > 0.0f) &&
+        (imu->cfg.gyro_sens_override != IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS)) {
+        float gyro_scale = IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS / imu->cfg.gyro_sens_override;
+
+        gyro_body[0] *= gyro_scale;
+        gyro_body[1] *= gyro_scale;
+        gyro_body[2] *= gyro_scale;
+        imu->gyro_sens_lsb_per_dps = imu->cfg.gyro_sens_override;
+    } else {
+        imu->gyro_sens_lsb_per_dps = IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
+    }
+
+    imu->accel_x = accel_body[0];
+    imu->accel_y = accel_body[1];
+    imu->accel_z = accel_body[2];
+    imu->gyro_x_raw = gyro_body[0];
+    imu->gyro_y_raw = gyro_body[1];
+    imu->gyro_z_raw = gyro_body[2];
+
+    if ((imu->cfg.estimate_gyro_bias != 0u) &&
+        (imu->bias_committed == 0u)) {
+        imu->ready = 0u;
+        imu->stable = 0u;
+        imu->gyro_x = 0.0f;
+        imu->gyro_y = 0.0f;
+        imu->gyro_z = 0.0f;
+
+        if (imu->uptime_ms < imu->cfg.warmup_ms) {
+            return;
+        }
+
+        imu->gyro_x_bias_accum += gyro_body[0];
+        imu->gyro_y_bias_accum += gyro_body[1];
+        imu->gyro_z_bias_accum += gyro_body[2];
+        ++imu->gyro_bias_sample_count;
+        imu->gyro_bias_elapsed_ms += dt_ms;
+
+        if ((imu->gyro_bias_elapsed_ms >= imu->cfg.gyro_bias_sample_ms) &&
+            (imu->gyro_bias_sample_count > 0u)) {
+            const float inv_count = 1.0f / (float)imu->gyro_bias_sample_count;
+
+            imu->gyro_x_bias = imu->gyro_x_bias_accum * inv_count;
+            imu->gyro_y_bias = imu->gyro_y_bias_accum * inv_count;
+            imu->gyro_z_bias = imu->gyro_z_bias_accum * inv_count;
+            imu->bias_committed = 1u;
+            imu->stable = 1u;
+            imu->stable_ms = imu->uptime_ms;
+            imu->stable_hold_accum_ms = imu->gyro_bias_elapsed_ms;
+            imu->yaw_zeroed = (imu->cfg.zero_yaw_on_stable != 0u) ? 1u : imu->yaw_zeroed;
+        }
+        return;
+    }
+
+    gyro_corrected[0] = gyro_body[0] - imu->gyro_x_bias;
+    gyro_corrected[1] = gyro_body[1] - imu->gyro_y_bias;
+    gyro_corrected[2] = gyro_body[2] - imu->gyro_z_bias;
+
+    imu->ready = sample.ready;
+    if ((imu->cfg.track_gyro_bias != 0u) &&
+        (imu->ready != 0u) &&
+        (imu->bias_committed != 0u)) {
+        if (Imu_MaxAbs3(gyro_corrected) <= imu->cfg.gyro_bias_track_threshold_dps) {
+            if (imu->gyro_bias_track_still_ms < imu->cfg.gyro_bias_track_hold_ms) {
+                imu->gyro_bias_track_still_ms += dt_ms;
+            }
+            if (imu->gyro_bias_track_still_ms >= imu->cfg.gyro_bias_track_hold_ms) {
+                const float alpha = imu->cfg.gyro_bias_track_alpha;
+
+                imu->gyro_x_bias += gyro_corrected[0] * alpha;
+                imu->gyro_y_bias += gyro_corrected[1] * alpha;
+                gyro_corrected[0] = gyro_body[0] - imu->gyro_x_bias;
+                gyro_corrected[1] = gyro_body[1] - imu->gyro_y_bias;
+            }
+        } else {
+            imu->gyro_bias_track_still_ms = 0u;
+        }
+
+        if (Imu_AbsFloat(gyro_corrected[2]) <= imu->cfg.gyro_bias_track_threshold_dps) {
+            if (imu->gyro_z_bias_track_still_ms < imu->cfg.gyro_bias_track_hold_ms) {
+                imu->gyro_z_bias_track_still_ms += dt_ms;
+            }
+            if (imu->gyro_z_bias_track_still_ms >= imu->cfg.gyro_bias_track_hold_ms) {
+                const float alpha = imu->cfg.gyro_bias_track_alpha;
+
+                imu->gyro_z_bias += gyro_corrected[2] * alpha;
+                gyro_corrected[2] = gyro_body[2] - imu->gyro_z_bias;
+            }
+        } else {
+            imu->gyro_z_bias_track_still_ms = 0u;
+        }
+    } else {
+        imu->gyro_bias_track_still_ms = 0u;
+        imu->gyro_z_bias_track_still_ms = 0u;
+    }
+
+    imu->gyro_x = gyro_corrected[0];
+    imu->gyro_y = gyro_corrected[1];
+    imu->gyro_z = gyro_corrected[2];
+
+    /*
+     * BMI088 is a 6-axis IMU and has no DMP yaw output. This optional yaw path
+     * is only gyro_z integration, so it will drift and is not a fused heading.
+     */
+    if ((imu->cfg.integrate_gyro_yaw != 0u) &&
+        (imu->ready != 0u) &&
+        (imu->bias_committed != 0u)) {
+        imu->yaw_deg = Imu_WrapAngleDeg(imu->yaw_deg +
+                                        (imu->gyro_z * ((float)dt_ms / 1000.0f)));
+        imu->yaw_rel_deg = imu->yaw_deg;
+        imu->yaw_deg_raw = imu->yaw_deg;
+    }
+}
+
+void Imu_Refresh(imu_t *imu, uint32_t dt_ms)
+{
+    if (imu == NULL) {
+        return;
+    }
+
+    switch (imu->cfg.backend) {
+    case IMU_BACKEND_BMI088:
+        Imu_RefreshBmi088(imu, dt_ms);
+        break;
+    case IMU_BACKEND_WIT_UART:
+    default:
+        Imu_RefreshWitUart(imu, dt_ms);
+        break;
+    }
+}
+
 void Imu_SetGyroZSign(imu_t *imu, float sign)
 {
     if (imu != NULL) {
@@ -155,6 +466,21 @@ void Imu_SetGyroZSign(imu_t *imu, float sign)
 void Imu_SetGyroSensOverride(imu_t *imu, float sens)
 {
     if (imu != NULL) {
-        imu->cfg.gyro_sens_override = sens;
+        imu->cfg.gyro_sens_override = (sens > 0.0f) ? sens : 0.0f;
+        imu->gyro_sens_lsb_per_dps =
+            (imu->cfg.gyro_sens_override > 0.0f) ?
+                imu->cfg.gyro_sens_override :
+                IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
+    }
+}
+
+const char *Imu_BackendName(imu_backend_t backend)
+{
+    switch (backend) {
+    case IMU_BACKEND_BMI088:
+        return "bmi088";
+    case IMU_BACKEND_WIT_UART:
+    default:
+        return "wit";
     }
 }

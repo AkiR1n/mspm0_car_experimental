@@ -11,6 +11,7 @@
 #include "task.h"
 
 #include "app_state.h"
+#include "bmi088_drv.h"
 #include "bt_uart.h"
 #include "chassis_system.h"
 #include "encoder_hal.h"
@@ -55,7 +56,9 @@ typedef struct {
 } test_task_ctx_t;
 
 static uint8_t  s_imu_only_mode = 0u;
+static uint8_t  s_bmi088_diag_mode = 0u;
 static uint32_t s_imu_report_period_ms = MODE_REPORT_PERIOD_MS;
+static uint32_t s_bmi088_diag_period_ms = 500u;
 static uint32_t s_uart0_non_ascii_drop = 0u;
 static uint32_t s_uart0_line_too_long = 0u;
 static uint32_t s_uart1_non_ascii_drop = 0u;
@@ -577,13 +580,19 @@ static uint32_t calc_irq_per_second(test_task_ctx_t *ctx, uint32_t now_ms)
 static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq_per_s)
 {
     app_state_snapshot_t snapshot;
+    imu_t *imu = chassis_system_get_imu();
     const char *phase;
 
     app_state_get_snapshot(&snapshot);
     phase = (ctx->auto_phase[0] == '\0') ? "-" : ctx->auto_phase;
 
     uart_printf(
-        "auto,sample,%lu,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%ld,%ld,%lu,%lu\r\n",
+        "auto,sample,%lu,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%ld,%ld,%lu,%lu,"
+        "backend=%s,ready=%u,stable=%u,bias=%u,"
+        "yaw=%.3f,yaw_raw=%.3f,yaw_rel=%.3f,"
+        "gyro_z=%.3f,gyro_z_raw=%.3f,gyro_z_bias=%.3f,"
+        "target_yaw=%.3f,turn_error=%.3f,"
+        "cmd_v=%.3f,cmd_w=%.3f,motor=(%.3f,%.3f),imu_fault=0x%08lX\r\n",
         (unsigned long)now_ms,
         phase,
         app_mode_name(snapshot.mode),
@@ -600,7 +609,24 @@ static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq
         (long)snapshot.feedback.left_count,
         (long)snapshot.feedback.right_count,
         (unsigned long)irq_per_s,
-        (unsigned long)EncoderHal_GetSampleTickCount());
+        (unsigned long)EncoderHal_GetSampleTickCount(),
+        (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none",
+        (unsigned)snapshot.feedback.imu_ready,
+        (unsigned)snapshot.feedback.imu_stable,
+        (unsigned)snapshot.feedback.imu_bias_committed,
+        snapshot.feedback.yaw_deg,
+        snapshot.feedback.yaw_raw_deg,
+        snapshot.feedback.yaw_rel_deg,
+        snapshot.feedback.gyro_z,
+        snapshot.feedback.gyro_z_raw,
+        snapshot.feedback.gyro_z_bias,
+        snapshot.challenge.hold_heading_deg,
+        snapshot.challenge.heading_error_deg,
+        snapshot.command.v_mps,
+        snapshot.command.w_radps,
+        snapshot.debug.left_motor_duty,
+        snapshot.debug.right_motor_duty,
+        (unsigned long)snapshot.feedback.imu_fault_flags);
 }
 
 static void emit_imu_only(const app_state_snapshot_t *snapshot)
@@ -608,14 +634,42 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
     imu_t *imu = chassis_system_get_imu();
     wit_imu_uart_stats_t stats;
 
+    if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
+        uart_printf(
+            "imu: backend=%s yaw=%.1f gz=%.2f "
+            "acc=(%.3f,%.3f,%.3f) gyro=(%.3f,%.3f,%.3f) "
+            "bias=(%.3f,%.3f,%.3f) rdy=%u stb=%u biasok=%u n=%lu up=%lu "
+            "note=%s\r\n",
+            Imu_BackendName(imu->cfg.backend),
+            snapshot->feedback.yaw_deg,
+            snapshot->feedback.gyro_z,
+            snapshot->feedback.accel_x,
+            snapshot->feedback.accel_y,
+            snapshot->feedback.accel_z,
+            snapshot->feedback.gyro_x,
+            snapshot->feedback.gyro_y,
+            snapshot->feedback.gyro_z,
+            imu->gyro_x_bias,
+            imu->gyro_y_bias,
+            imu->gyro_z_bias,
+            (unsigned)snapshot->feedback.imu_ready,
+            (unsigned)snapshot->feedback.imu_stable,
+            (unsigned)imu->bias_committed,
+            (unsigned long)imu->gyro_bias_sample_count,
+            (unsigned long)snapshot->feedback.imu_uptime_ms,
+            (imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw");
+        return;
+    }
+
     WitImuUart_GetStats(&stats);
     uart_printf(
-        "imu: yaw=%.1f yaw_dmp=%.1f yaw_rel=%.1f "
+        "imu: backend=%s yaw=%.1f yaw_dmp=%.1f yaw_rel=%.1f "
         "gz=%.2f gz_raw=%.1f gz_bias=%.2f "
         "pitch=%.1f roll=%.1f "
         "rdy=%u stb=%u bias=%u up=%lu "
         "sign=%.0f sens=%.1f "
         "rx=%lu ok=(a%lu,g%lu) err=(sum%lu,sync%lu,of%lu,hw%lu)\r\n",
+        (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none",
         snapshot->feedback.yaw_deg,
         (imu != NULL) ? imu->yaw_deg_raw : 0.0f,
         (imu != NULL) ? imu->yaw_rel_deg : 0.0f,
@@ -639,6 +693,89 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
         (unsigned long)stats.hw_overrun);
 }
 
+static void emit_bmi088_diag_line(void)
+{
+    app_state_snapshot_t snapshot;
+    imu_t *imu = chassis_system_get_imu();
+    bmi088_diag_t diag;
+
+    app_state_get_snapshot(&snapshot);
+    Bmi088_GetDiag(&diag);
+
+    uart_printf(
+        "bmi088,diag,backend=%s,ready=%u,stable=%u,bias_ok=%u,bias_n=%lu,"
+        "error=%s,stage=%s,result=%d,"
+        "id_accel=0x%02X,id_gyro=0x%02X,exp_accel=0x%02X,exp_gyro=0x%02X,"
+        "raw_acc=(%d,%d,%d),raw_gyro=(%d,%d,%d),"
+        "acc_mps2=(%.3f,%.3f,%.3f),gyro_dps=(%.3f,%.3f,%.3f),"
+        "gyro_bias_dps=(%.3f,%.3f,%.3f),yaw_deg=%.3f,uptime_ms=%lu,"
+        "axis_acc=(%u,%u,%u),axis_gyro=(%u,%u,%u),"
+        "sign_acc=(%d,%d,%d),sign_gyro=(%d,%d,%d),zsign=%.0f,note=%s\r\n",
+        (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none",
+        (unsigned)snapshot.feedback.imu_ready,
+        (unsigned)snapshot.feedback.imu_stable,
+        (imu != NULL) ? (unsigned)imu->bias_committed : 0u,
+        (imu != NULL) ? (unsigned long)imu->gyro_bias_sample_count : 0ul,
+        Bmi088_DiagErrorName(diag.error),
+        Bmi088_DiagStageName(diag.stage),
+        diag.result,
+        (unsigned)diag.accel_chip_id,
+        (unsigned)diag.gyro_chip_id,
+        (unsigned)diag.expected_accel_chip_id,
+        (unsigned)diag.expected_gyro_chip_id,
+        (int)diag.last_sample.accel_raw[0],
+        (int)diag.last_sample.accel_raw[1],
+        (int)diag.last_sample.accel_raw[2],
+        (int)diag.last_sample.gyro_raw[0],
+        (int)diag.last_sample.gyro_raw[1],
+        (int)diag.last_sample.gyro_raw[2],
+        snapshot.feedback.accel_x,
+        snapshot.feedback.accel_y,
+        snapshot.feedback.accel_z,
+        snapshot.feedback.gyro_x,
+        snapshot.feedback.gyro_y,
+        snapshot.feedback.gyro_z,
+        (imu != NULL) ? imu->gyro_x_bias : 0.0f,
+        (imu != NULL) ? imu->gyro_y_bias : 0.0f,
+        (imu != NULL) ? imu->gyro_z_bias : 0.0f,
+        snapshot.feedback.yaw_deg,
+        (unsigned long)snapshot.feedback.imu_uptime_ms,
+        (imu != NULL) ? (unsigned)imu->cfg.accel_axis_map[0] : 0u,
+        (imu != NULL) ? (unsigned)imu->cfg.accel_axis_map[1] : 0u,
+        (imu != NULL) ? (unsigned)imu->cfg.accel_axis_map[2] : 0u,
+        (imu != NULL) ? (unsigned)imu->cfg.gyro_axis_map[0] : 0u,
+        (imu != NULL) ? (unsigned)imu->cfg.gyro_axis_map[1] : 0u,
+        (imu != NULL) ? (unsigned)imu->cfg.gyro_axis_map[2] : 0u,
+        (imu != NULL) ? (int)imu->cfg.accel_axis_sign[0] : 0,
+        (imu != NULL) ? (int)imu->cfg.accel_axis_sign[1] : 0,
+        (imu != NULL) ? (int)imu->cfg.accel_axis_sign[2] : 0,
+        (imu != NULL) ? (int)imu->cfg.gyro_axis_sign[0] : 0,
+        (imu != NULL) ? (int)imu->cfg.gyro_axis_sign[1] : 0,
+        (imu != NULL) ? (int)imu->cfg.gyro_axis_sign[2] : 0,
+        (imu != NULL) ? imu->cfg.gyro_z_sign : 0.0f,
+        ((imu != NULL) && (imu->cfg.integrate_gyro_yaw != 0u)) ? "gyro_integral_yaw_drift" : "no_bmi088_fused_yaw");
+}
+
+static void emit_imu_status_suffix(const app_state_snapshot_t *snapshot)
+{
+    imu_t *imu = chassis_system_get_imu();
+
+    if (snapshot == NULL) {
+        uart_printf("\r\n");
+        return;
+    }
+
+    uart_printf(
+        " backend=%s bias=%u yaw_raw=%.2f yaw_rel=%.2f gz_raw=%.2f gz_bias=%.2f imuf=0x%08lX\r\n",
+        (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none",
+        (unsigned)snapshot->feedback.imu_bias_committed,
+        snapshot->feedback.yaw_raw_deg,
+        snapshot->feedback.yaw_rel_deg,
+        snapshot->feedback.gyro_z_raw,
+        snapshot->feedback.gyro_z_bias,
+        (unsigned long)snapshot->feedback.imu_fault_flags);
+}
+
 static void emit_human_status(uint32_t irq_per_s)
 {
     app_state_snapshot_t snapshot;
@@ -656,7 +793,7 @@ static void emit_human_status(uint32_t irq_per_s)
     switch (snapshot.mode) {
     case APP_MODE_WHEEL_SPEED_TEST:
         uart_printf(
-            "mode=%s spd=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s spd=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             snapshot.command.left_speed_mps,
             snapshot.command.right_speed_mps,
@@ -679,10 +816,11 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     case APP_MODE_WHEEL_TEST:
         uart_printf(
-            "mode=%s duty=(%.3f,%.3f) meas=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s duty=(%.3f,%.3f) meas=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             snapshot.command.left_duty,
             snapshot.command.right_duty,
@@ -701,10 +839,11 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     case APP_MODE_TWIST_OPEN:
         uart_printf(
-            "mode=%s vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             snapshot.command.v_mps,
             snapshot.command.w_radps,
@@ -727,11 +866,12 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     case APP_MODE_STRAIGHT_TEST:
     case APP_MODE_LINE_TEST:
         uart_printf(
-            "mode=%s state=%s dist=%.3f/%.3f hold=%.1f err=%.1f vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s state=%s dist=%.3f/%.3f hold=%.1f err=%.1f vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             app_main_state_name(snapshot.main_state),
             snapshot.challenge.phase_distance_m,
@@ -759,10 +899,11 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     case APP_MODE_MAIN:
         uart_printf(
-            "mode=%s q=%s/%s ph=%s act=%s lap=%u/%u cp=%u evt=%s@%lu state=%s hdg=(%.1f,%.1f,%.1f) dist=%.3f vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s q=%s/%s ph=%s act=%s lap=%u/%u cp=%u evt=%s@%lu state=%s hdg=(%.1f,%.1f,%.1f) dist=%.3f vw=(%.3f,%.3f) target=(%.3f,%.3f) meas=(%.3f,%.3f) duty=(%.3f,%.3f) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             app_challenge_name(snapshot.challenge.selected),
             app_challenge_status_name(snapshot.challenge.status),
@@ -797,11 +938,12 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     case APP_MODE_STOP:
     default:
         uart_printf(
-            "mode=%s stop=%u meas=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu\r\n",
+            "mode=%s stop=%u meas=(%.3f,%.3f) count=(%ld,%ld) line=%s bits=0x%02X det=%u pos=%d imu=(%u,%u) yaw=%.1f gz=%.2f up=%lu irq/s=%lu tick=%lu",
             app_mode_name(snapshot.mode),
             (unsigned)snapshot.command.stop,
             snapshot.feedback.left_speed_mps,
@@ -819,6 +961,7 @@ static void emit_human_status(uint32_t irq_per_s)
             (unsigned long)snapshot.feedback.imu_uptime_ms,
             (unsigned long)irq_per_s,
             (unsigned long)EncoderHal_GetSampleTickCount());
+        emit_imu_status_suffix(&snapshot);
         break;
     }
 }
@@ -1043,7 +1186,7 @@ static void print_help(void)
 {
     uart_printf("test task ready\r\n");
     uart_printf("keys: key1=q1_run key2=q2_run key3=q3_run key4=q4_run\r\n");
-    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | main | stop | imu[,<ms>] | imuz,<sign> | imus,<sens>\r\n");
+    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | main | stop | imu[,<ms>] | bmi088[,<ms>|once] | imuz,<sign> | imus,<sens>\r\n");
     uart_printf("auto: auto,on|off | auto,phase,<label> | auto,duty,<l%%>,<r%%> | auto,spd,<l>,<r> | auto,pid | auto,pid,<left|right|both>,kp,ki,kd[,ff] | auto,sample | auto,stop\r\n");
     print_pid_line("left", 0);
     print_pid_line("right", 1);
@@ -1274,6 +1417,9 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
     }
     if (strcmp(line, "imu") == 0) {
         s_imu_only_mode = (s_imu_only_mode == 0u) ? 1u : 0u;
+        if (s_imu_only_mode != 0u) {
+            s_bmi088_diag_mode = 0u;
+        }
         uart_printf("imu=%s\r\n", (s_imu_only_mode != 0u) ? "on" : "off");
         return;
     }
@@ -1284,7 +1430,36 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
         if ((endptr != cursor) && (ms >= 20L) && (ms <= 2000L)) {
             s_imu_report_period_ms = (uint32_t)ms;
             s_imu_only_mode = 1u;
+            s_bmi088_diag_mode = 0u;
             uart_printf("imu=on period=%lums\r\n", ms);
+        }
+        return;
+    }
+    if (strcmp(line, "bmi088") == 0) {
+        s_bmi088_diag_mode = (s_bmi088_diag_mode == 0u) ? 1u : 0u;
+        if (s_bmi088_diag_mode != 0u) {
+            s_imu_only_mode = 0u;
+        }
+        uart_printf("bmi088=%s period=%lums\r\n",
+                    (s_bmi088_diag_mode != 0u) ? "on" : "off",
+                    (unsigned long)s_bmi088_diag_period_ms);
+        return;
+    }
+    if (strcmp(line, "bmi088,once") == 0) {
+        emit_bmi088_diag_line();
+        return;
+    }
+    if (strncmp(line, "bmi088,", 7) == 0) {
+        char *cursor = line + 7;
+        char *endptr;
+        long ms = strtol(cursor, &endptr, 10);
+        if ((endptr != cursor) && (ms >= 50L) && (ms <= 5000L)) {
+            s_bmi088_diag_period_ms = (uint32_t)ms;
+            s_bmi088_diag_mode = 1u;
+            s_imu_only_mode = 0u;
+            uart_printf("bmi088=on period=%lums\r\n", ms);
+        } else {
+            uart_printf("bmi088 parse error: %s\r\n", line);
         }
         return;
     }
@@ -1558,11 +1733,18 @@ void test_task(void *arg)
 
         now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         {
-            uint32_t period = (s_imu_only_mode != 0u)
-                ? s_imu_report_period_ms : MODE_REPORT_PERIOD_MS;
+            uint32_t period = MODE_REPORT_PERIOD_MS;
+
+            if (s_bmi088_diag_mode != 0u) {
+                period = s_bmi088_diag_period_ms;
+            } else if (s_imu_only_mode != 0u) {
+                period = s_imu_report_period_ms;
+            }
             if ((now_ms - ctx.last_report_tick_ms) >= period) {
                 irq_per_s = calc_irq_per_second(&ctx, now_ms);
-                if (ctx.auto_stream_enabled != 0u) {
+                if (s_bmi088_diag_mode != 0u) {
+                    emit_bmi088_diag_line();
+                } else if (ctx.auto_stream_enabled != 0u) {
                     emit_auto_sample(&ctx, now_ms, irq_per_s);
                 } else {
                     emit_human_status(irq_per_s);

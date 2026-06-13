@@ -16,6 +16,7 @@ include_directories(
     ./Drivers/LineTracker
     ./Drivers/MPU6050
     ./Drivers/OLED_Hardware_I2C
+    ./third_party/bmi08x
 )
 
 set(APP_SOURCES
@@ -34,6 +35,7 @@ set(APP_SOURCES
     ./Sources/tasks/signal_task.c
     ./Sources/tasks/test_task.c
     ./Sources/tasks/oled_task.c
+    ./Sources/tasks/bmi088_debug_task.c
 )
 file(GLOB MSPM0_SUPPORT_SOURCES "./Drivers/MSPM0/*.c")
 file(GLOB HAL_SOURCES "./Drivers/Hal/*.c")
@@ -42,6 +44,11 @@ file(GLOB CONTROL_SOURCES "./Control/*.c")
 set(LINE_SENSOR_SOURCES ./Drivers/LineTracker/linetracker.c)
 file(GLOB MPU6050_SOURCES "./Drivers/MPU6050/*.c")
 set(OLED_SOURCES ./Drivers/OLED_Hardware_I2C/oled_hardware_i2c.c)
+set(BMI08X_SOURCES
+    ./third_party/bmi08x/bmi08a.c
+    ./third_party/bmi08x/bmi08g.c
+    ./third_party/bmi08x/bmi08xa.c
+)
 file(GLOB FREERTOS_C_SOURCES "./FreeRTOS/*.c")
 file(GLOB FREERTOS_MEMMANG_C_SOURCES "./FreeRTOS/portable/MemMang/heap_4.c")
 file(GLOB_RECURSE FREERTOS_PORTABLE_C_SOURCES "./FreeRTOS/portable/GCC/ARM_CM0/*.c")
@@ -61,6 +68,7 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     ${LINE_SENSOR_SOURCES}
     ${MPU6050_SOURCES}
     ${OLED_SOURCES}
+    ${BMI08X_SOURCES}
 )
 
 # 库顺序很重要：libm 提供 atan2f/asinf；libnosys 提供 _sbrk/_close 等 syscall stub。

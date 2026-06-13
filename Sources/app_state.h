@@ -4,16 +4,30 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define APP_IMU_FAULT_NOT_READY       (1u << 0)
+#define APP_IMU_FAULT_NOT_STABLE      (1u << 1)
+#define APP_IMU_FAULT_YAW_INVALID     (1u << 2)
+#define APP_IMU_FAULT_GYRO_INVALID    (1u << 3)
+#define APP_IMU_FAULT_GYRO_SATURATED  (1u << 4)
+#define APP_IMU_FAULT_BIAS_PENDING    (1u << 5)
+
 typedef struct {
     float    dt_s;
     float    left_speed_mps;
     float    right_speed_mps;
     int32_t  left_count;
     int32_t  right_count;
+    uint8_t  imu_backend;
     uint8_t  imu_ready;
     uint8_t  imu_stable;
+    uint8_t  imu_bias_committed;
+    uint32_t imu_fault_flags;
     float    yaw_deg;
+    float    yaw_raw_deg;
+    float    yaw_rel_deg;
     float    gyro_z;
+    float    gyro_z_raw;
+    float    gyro_z_bias;
     float    pitch_deg;
     float    roll_deg;
     float    accel_x;
