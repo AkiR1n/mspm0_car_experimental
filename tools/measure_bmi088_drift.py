@@ -14,6 +14,10 @@ from typing import Any
 import serial
 
 
+_RE_IMU_LINE = re.compile(r"^imu:\s+")
+_RE_IMU_FIELD = re.compile(r"(\w+)=([^\s]+)")
+
+
 def split_csv_keep_parens(text: str) -> list[str]:
     parts: list[str] = []
     start = 0
@@ -66,6 +70,15 @@ def parse_bmi088_line(line: str) -> dict[str, Any] | None:
     return fields
 
 
+def parse_imu_line(line: str) -> dict[str, Any] | None:
+    if not _RE_IMU_LINE.match(line):
+        return None
+    fields: dict[str, Any] = {"kind": "imu_text"}
+    for key, value in _RE_IMU_FIELD.findall(line):
+        fields[key] = parse_value(value)
+    return fields
+
+
 def fnum(value: Any) -> float | None:
     if isinstance(value, (int, float)) and math.isfinite(float(value)):
         return float(value)
@@ -75,6 +88,13 @@ def fnum(value: Any) -> float | None:
 def tuple_fnum(value: Any, index: int) -> float | None:
     if isinstance(value, tuple) and len(value) > index:
         return fnum(value[index])
+    return None
+
+
+def first_present(fields: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in fields:
+            return fields[key]
     return None
 
 
@@ -93,13 +113,18 @@ def summarize(samples: list[dict[str, Any]], start_host: float, end_host: float)
     ready_samples = [row for row in samples if row.get("ready") == 1]
     stable_samples = [row for row in ready_samples if row.get("stable") == 1 and row.get("bias_ok") == 1]
     focus = stable_samples if len(stable_samples) >= 2 else ready_samples
-    yaws = [float(row["yaw_deg"]) for row in focus if "yaw_deg" in row]
-    ups = [float(row["uptime_ms"]) / 1000.0 for row in focus if "uptime_ms" in row and "yaw_deg" in row]
-    gz = [float(row["gyro_z"]) for row in samples if "gyro_z" in row]
-    bias_z = [float(row["gyro_bias_z"]) for row in samples if "gyro_bias_z" in row]
+    yaws = [value for row in focus if (value := fnum(row.get("yaw_deg"))) is not None]
+    ups = [
+        value / 1000.0
+        for row in focus
+        if fnum(row.get("yaw_deg")) is not None
+        if (value := fnum(row.get("uptime_ms"))) is not None
+    ]
+    gz = [value for row in samples if (value := fnum(row.get("gyro_z"))) is not None]
+    bias_z = [value for row in samples if (value := fnum(row.get("gyro_bias_z"))) is not None]
     bias_track_ms = [int(row["bias_track_ms"]) for row in samples if "bias_track_ms" in row]
     bias_z_track_ms = [int(row["bias_z_track_ms"]) for row in samples if "bias_z_track_ms" in row]
-    dt_ms = [float(row["dt_ms"]) for row in samples if "dt_ms" in row]
+    dt_ms = [value for row in samples if (value := fnum(row.get("dt_ms"))) is not None]
 
     yaw_drift = None
     board_duration = None
@@ -141,6 +166,12 @@ def main() -> int:
     parser.add_argument("--port", default="/dev/ttyACM0")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--duration", type=float, default=25.0)
+    parser.add_argument("--period-ms", type=int, default=200,
+                        help="Send imu,<period-ms> after connecting unless --no-command is set")
+    parser.add_argument("--no-command", action="store_true",
+                        help="Only listen; do not enable/disable imu serial output")
+    parser.add_argument("--leave-on", action="store_true",
+                        help="Keep imu serial output enabled when exiting")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
@@ -151,12 +182,18 @@ def main() -> int:
 
     with serial.Serial(args.port, args.baud, timeout=0.1) as ser:
         ser.reset_input_buffer()
+        if not args.no_command:
+            ser.write(f"imu,{args.period_ms}\r\n".encode("ascii"))
+            ser.flush()
+            time.sleep(0.2)
         while time.monotonic() < deadline:
             raw = ser.readline()
             if not raw:
                 continue
             line = raw.decode("ascii", errors="replace").strip()
             fields = parse_bmi088_line(line)
+            if fields is None:
+                fields = parse_imu_line(line)
             if fields is None:
                 continue
             kind = fields.get("kind")
@@ -187,6 +224,30 @@ def main() -> int:
                     if bz is not None:
                         state["gyro_bias_z"] = bz
                     samples.append(dict(state))
+            elif kind == "imu_text":
+                yaw = fnum(fields.get("yaw"))
+                if yaw is not None:
+                    uptime_ms = first_present(fields, "up", "uptime_ms", "t_ms")
+                    state.update({
+                        "host_s": time.monotonic() - start_host,
+                        "ready": first_present(fields, "rdy", "ready"),
+                        "stable": first_present(fields, "stb", "stable"),
+                        "bias_ok": first_present(fields, "biasok", "bias_ok", "bias"),
+                        "yaw_deg": yaw,
+                        "uptime_ms": uptime_ms,
+                        "dt_ms": first_present(fields, "sms", "dt_ms"),
+                    })
+                    gz = fnum(fields.get("gz"))
+                    if gz is None:
+                        gz = tuple_fnum(fields.get("gyro"), 2)
+                    if gz is not None:
+                        state["gyro_z"] = gz
+                    bz = fnum(first_present(fields, "bz", "gz_bias"))
+                    if bz is None:
+                        bz = tuple_fnum(fields.get("bias"), 2)
+                    if bz is not None:
+                        state["gyro_bias_z"] = bz
+                    samples.append(dict(state))
             elif kind == "sample":
                 gz = tuple_fnum(fields.get("gyro_dps"), 2)
                 if gz is not None:
@@ -201,6 +262,9 @@ def main() -> int:
                 z_track_ms = fields.get("bias_z_track_ms")
                 if isinstance(z_track_ms, int):
                     state["bias_z_track_ms"] = z_track_ms
+        if not args.no_command and not args.leave_on:
+            ser.write(b"imu\r\n")
+            ser.flush()
 
     result = summarize(samples, start_host, time.monotonic())
     if args.json:

@@ -520,6 +520,21 @@ void Imu_SetGyroSensOverride(imu_t *imu, float sens)
     }
 }
 
+void Imu_ApplyGyroZBiasRefinement(imu_t *imu,
+                                   float gyro_z_residual_dps,
+                                   float gyro_z_nominal_residual_dps)
+{
+    if ((imu == NULL) || (imu->cfg.backend != IMU_BACKEND_BMI088)) {
+        return;
+    }
+
+    imu->gyro_z_bias += gyro_z_residual_dps;
+    imu->gyro_z_nominal_bias += gyro_z_nominal_residual_dps;
+    imu->gyro_z -= gyro_z_residual_dps;
+    imu->gyro_z_nominal -= gyro_z_nominal_residual_dps;
+    imu->gyro_z_bias_track_still_ms = 0u;
+}
+
 const char *Imu_BackendName(imu_backend_t backend)
 {
     switch (backend) {
@@ -527,6 +542,6 @@ const char *Imu_BackendName(imu_backend_t backend)
         return "bmi088";
     case IMU_BACKEND_WIT_UART:
     default:
-        return "wit";
+        return "hwt101";
     }
 }

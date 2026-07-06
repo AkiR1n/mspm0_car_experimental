@@ -1,6 +1,7 @@
 #include "test_task.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +30,14 @@
 #define MODE_DUTY_SCALE              0.01f
 #define MODE_KEY_COUNT               4U
 #define MODE_KEY_DEBOUNCE_SAMPLES    2U
+#define MODE_TASKSTAT_MAX_TASKS      12U
+#define MODE_IMUBIAS_DEFAULT_SEC     60U
+#define MODE_IMUBIAS_MIN_SEC         5U
+#define MODE_IMUBIAS_MAX_SEC         180U
+#define MODE_IMUBIAS_REPORT_MS       1000U
+#define MODE_IMUBIAS_ABS_LIMIT_DPS   2.0f
+#define MODE_IMUBIAS_STD_LIMIT_DPS   0.25f
+#define MODE_IMUBIAS_MEAN_LIMIT_DPS  0.25f
 
 typedef struct {
     GPIO_Regs *port;
@@ -41,6 +50,18 @@ typedef struct {
     uint8_t stable_pressed;
     uint8_t same_count;
 } mode_key_state_t;
+
+typedef struct {
+    uint8_t active;
+    uint32_t start_ms;
+    uint32_t target_ms;
+    uint32_t last_report_ms;
+    uint32_t sample_count;
+    float sum_z;
+    float sum_z_sq;
+    float sum_z_nominal;
+    float max_abs_z;
+} imu_bias_refine_state_t;
 
 typedef struct {
     char     rx_line[MODE_CMD_BUFFER_SIZE];
@@ -57,12 +78,14 @@ typedef struct {
 
 static uint8_t  s_imu_only_mode = 0u;
 static uint8_t  s_bmi088_diag_mode = 0u;
+static uint8_t  s_human_report_enabled = 0u;
 static uint32_t s_imu_report_period_ms = MODE_REPORT_PERIOD_MS;
 static uint32_t s_bmi088_diag_period_ms = 500u;
 static uint32_t s_uart0_non_ascii_drop = 0u;
 static uint32_t s_uart0_line_too_long = 0u;
 static uint32_t s_uart1_non_ascii_drop = 0u;
 static uint32_t s_uart1_line_too_long = 0u;
+static imu_bias_refine_state_t s_imu_bias_refine;
 
 static const mode_key_desc_t k_mode_keys[MODE_KEY_COUNT] = {
     {GPIO_Switch_Key_1_PORT, GPIO_Switch_Key_1_PIN, "key1"},
@@ -94,6 +117,11 @@ static float clampf(float value, float min_value, float max_value)
         return max_value;
     }
     return value;
+}
+
+static float mode_absf(float value)
+{
+    return (value < 0.0f) ? -value : value;
 }
 
 static char *trim_ascii(char *text)
@@ -317,6 +345,176 @@ static void apply_stop_command(void)
     command.enable_closed_loop = 0u;
     app_state_set_mode(APP_MODE_STOP);
     app_state_set_command(&command);
+}
+
+static float imubias_stddev(float sum, float sum_sq, uint32_t count)
+{
+    float mean;
+    float variance;
+
+    if (count == 0u) {
+        return 0.0f;
+    }
+
+    mean = sum / (float)count;
+    variance = (sum_sq / (float)count) - (mean * mean);
+    if (variance < 0.0f) {
+        variance = 0.0f;
+    }
+    return sqrtf(variance);
+}
+
+static void imubias_cancel(const char *reason)
+{
+    if (s_imu_bias_refine.active != 0u) {
+        s_imu_bias_refine.active = 0u;
+        uart_printf("imubias,cancel,reason=%s,count=%lu\r\n",
+                    reason,
+                    (unsigned long)s_imu_bias_refine.sample_count);
+    }
+}
+
+static void start_imu_bias_refine(uint32_t duration_sec)
+{
+    imu_t *imu = chassis_system_get_imu();
+    uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+
+    if ((imu == NULL) || (imu->cfg.backend != IMU_BACKEND_BMI088)) {
+        uart_printf("imubias,error,backend=%s\r\n",
+                    (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none");
+        return;
+    }
+    if ((duration_sec < MODE_IMUBIAS_MIN_SEC) ||
+        (duration_sec > MODE_IMUBIAS_MAX_SEC)) {
+        uart_printf("imubias,error,range=%u..%u_sec\r\n",
+                    (unsigned)MODE_IMUBIAS_MIN_SEC,
+                    (unsigned)MODE_IMUBIAS_MAX_SEC);
+        return;
+    }
+    if ((imu->ready == 0u) || (imu->stable == 0u) || (imu->bias_committed == 0u)) {
+        uart_printf("imubias,error,ready=%u,stable=%u,biasok=%u\r\n",
+                    (unsigned)imu->ready,
+                    (unsigned)imu->stable,
+                    (unsigned)imu->bias_committed);
+        return;
+    }
+
+    apply_stop_command();
+    s_imu_only_mode = 0u;
+    s_bmi088_diag_mode = 0u;
+
+    memset(&s_imu_bias_refine, 0, sizeof(s_imu_bias_refine));
+    s_imu_bias_refine.active = 1u;
+    s_imu_bias_refine.start_ms = now_ms;
+    s_imu_bias_refine.target_ms = duration_sec * 1000u;
+    s_imu_bias_refine.last_report_ms = now_ms;
+
+    uart_printf("imubias,start,duration=%lus,old_bias=%.6f,old_nominal_bias=%.6f\r\n",
+                (unsigned long)duration_sec,
+                imu->gyro_z_bias,
+                imu->gyro_z_nominal_bias);
+}
+
+static void service_imu_bias_refine(uint32_t now_ms)
+{
+    imu_t *imu;
+    uint32_t elapsed_ms;
+    float z;
+    float zn;
+    float abs_z;
+
+    if (s_imu_bias_refine.active == 0u) {
+        return;
+    }
+
+    imu = chassis_system_get_imu();
+    if ((imu == NULL) || (imu->cfg.backend != IMU_BACKEND_BMI088)) {
+        imubias_cancel("backend");
+        return;
+    }
+    if ((imu->ready == 0u) || (imu->stable == 0u) || (imu->bias_committed == 0u)) {
+        imubias_cancel("not_ready");
+        return;
+    }
+
+    z = imu->gyro_z;
+    zn = imu->gyro_z_nominal;
+    if ((z != z) || (zn != zn)) {
+        imubias_cancel("nan");
+        return;
+    }
+
+    abs_z = mode_absf(z);
+    if (abs_z > MODE_IMUBIAS_ABS_LIMIT_DPS) {
+        s_imu_bias_refine.active = 0u;
+        uart_printf("imubias,cancel,reason=motion,z=%.6f,limit=%.3f,count=%lu\r\n",
+                    z,
+                    MODE_IMUBIAS_ABS_LIMIT_DPS,
+                    (unsigned long)s_imu_bias_refine.sample_count);
+        return;
+    }
+
+    s_imu_bias_refine.sum_z += z;
+    s_imu_bias_refine.sum_z_sq += z * z;
+    s_imu_bias_refine.sum_z_nominal += zn;
+    ++s_imu_bias_refine.sample_count;
+    if (abs_z > s_imu_bias_refine.max_abs_z) {
+        s_imu_bias_refine.max_abs_z = abs_z;
+    }
+
+    elapsed_ms = now_ms - s_imu_bias_refine.start_ms;
+    if ((now_ms - s_imu_bias_refine.last_report_ms) >= MODE_IMUBIAS_REPORT_MS) {
+        float mean = s_imu_bias_refine.sum_z / (float)s_imu_bias_refine.sample_count;
+        float stddev = imubias_stddev(s_imu_bias_refine.sum_z,
+                                      s_imu_bias_refine.sum_z_sq,
+                                      s_imu_bias_refine.sample_count);
+
+        s_imu_bias_refine.last_report_ms = now_ms;
+        uart_printf("imubias,run,elapsed=%lums,target=%lums,count=%lu,mean=%.6f,std=%.6f,max=%.6f\r\n",
+                    (unsigned long)elapsed_ms,
+                    (unsigned long)s_imu_bias_refine.target_ms,
+                    (unsigned long)s_imu_bias_refine.sample_count,
+                    mean,
+                    stddev,
+                    s_imu_bias_refine.max_abs_z);
+    }
+
+    if (elapsed_ms >= s_imu_bias_refine.target_ms) {
+        float mean = s_imu_bias_refine.sum_z / (float)s_imu_bias_refine.sample_count;
+        float mean_nominal = s_imu_bias_refine.sum_z_nominal /
+                             (float)s_imu_bias_refine.sample_count;
+        float stddev = imubias_stddev(s_imu_bias_refine.sum_z,
+                                      s_imu_bias_refine.sum_z_sq,
+                                      s_imu_bias_refine.sample_count);
+        float old_bias = imu->gyro_z_bias;
+        float old_nominal_bias = imu->gyro_z_nominal_bias;
+
+        s_imu_bias_refine.active = 0u;
+
+        if ((mode_absf(mean) > MODE_IMUBIAS_MEAN_LIMIT_DPS) ||
+            (stddev > MODE_IMUBIAS_STD_LIMIT_DPS)) {
+            uart_printf("imubias,done,applied=0,count=%lu,mean=%.6f,std=%.6f,max=%.6f,reason=unstill\r\n",
+                        (unsigned long)s_imu_bias_refine.sample_count,
+                        mean,
+                        stddev,
+                        s_imu_bias_refine.max_abs_z);
+            return;
+        }
+
+        taskENTER_CRITICAL();
+        Imu_ApplyGyroZBiasRefinement(imu, mean, mean_nominal);
+        taskEXIT_CRITICAL();
+
+        uart_printf("imubias,done,applied=1,count=%lu,mean=%.6f,std=%.6f,max=%.6f,old_bias=%.6f,new_bias=%.6f,old_nominal_bias=%.6f,new_nominal_bias=%.6f\r\n",
+                    (unsigned long)s_imu_bias_refine.sample_count,
+                    mean,
+                    stddev,
+                    s_imu_bias_refine.max_abs_z,
+                    old_bias,
+                    old_bias + mean,
+                    old_nominal_bias,
+                    old_nominal_bias + mean_nominal);
+    }
 }
 
 static void apply_main_command(void)
@@ -636,7 +834,7 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
 
     if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
         uart_printf(
-            "imu: backend=%s yaw=%.1f gz=%.2f "
+            "imu: backend=%s yaw=%.3f gz=%.3f "
             "acc=(%.3f,%.3f,%.3f) gyro=(%.3f,%.3f,%.3f) "
             "bias=(%.3f,%.3f,%.3f) rdy=%u stb=%u biasok=%u n=%lu up=%lu "
             "note=%s\r\n",
@@ -1182,11 +1380,82 @@ static void clear_uart_stats(void)
     s_uart1_line_too_long = 0u;
 }
 
+static const char *task_state_name(eTaskState state)
+{
+    switch (state) {
+    case eRunning:
+        return "RUN";
+    case eReady:
+        return "READY";
+    case eBlocked:
+        return "BLK";
+    case eSuspended:
+        return "SUSP";
+    case eDeleted:
+        return "DEL";
+    case eInvalid:
+    default:
+        return "INV";
+    }
+}
+
+static void print_task_stats(void)
+{
+    TaskStatus_t tasks[MODE_TASKSTAT_MAX_TASKS];
+    UBaseType_t count;
+    UBaseType_t total_tasks;
+    UBaseType_t i;
+    UBaseType_t j;
+    configRUN_TIME_COUNTER_TYPE total_runtime = 0u;
+
+    total_tasks = uxTaskGetNumberOfTasks();
+    count = uxTaskGetSystemState(tasks, MODE_TASKSTAT_MAX_TASKS, &total_runtime);
+
+    for (i = 0u; i < count; ++i) {
+        for (j = (UBaseType_t)(i + 1u); j < count; ++j) {
+            if (tasks[j].ulRunTimeCounter > tasks[i].ulRunTimeCounter) {
+                TaskStatus_t tmp = tasks[i];
+                tasks[i] = tasks[j];
+                tasks[j] = tmp;
+            }
+        }
+    }
+
+    uart_printf("taskstat total_us=%lu n=%u/%u\r\n",
+                (unsigned long)total_runtime,
+                (unsigned)count,
+                (unsigned)total_tasks);
+
+    for (i = 0u; i < count; ++i) {
+        uint32_t pct_x10 = 0u;
+
+        if (total_runtime != 0u) {
+            pct_x10 =
+                (uint32_t)((((uint64_t)tasks[i].ulRunTimeCounter * 1000ull) +
+                            ((uint64_t)total_runtime / 2ull)) /
+                           (uint64_t)total_runtime);
+        }
+
+        uart_printf("task %-8s p=%u st=%s run=%lu pct=%lu.%lu stack=%u\r\n",
+                    tasks[i].pcTaskName,
+                    (unsigned)tasks[i].uxCurrentPriority,
+                    task_state_name(tasks[i].eCurrentState),
+                    (unsigned long)tasks[i].ulRunTimeCounter,
+                    (unsigned long)(pct_x10 / 10u),
+                    (unsigned long)(pct_x10 % 10u),
+                    (unsigned)tasks[i].usStackHighWaterMark);
+    }
+
+    if (count < total_tasks) {
+        uart_printf("taskstat warn: increase MODE_TASKSTAT_MAX_TASKS\r\n");
+    }
+}
+
 static void print_help(void)
 {
     uart_printf("test task ready\r\n");
     uart_printf("keys: key1=q1_run key2=q2_run key3=q3_run key4=q4_run\r\n");
-    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | main | stop | imu[,<ms>] | bmi088[,<ms>|once] | imuz,<sign> | imus,<sens>\r\n");
+    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | taskstat | status | report,on|off | main | stop | imu[,<ms>] | bmi088[,<ms>|once] | imubias[,<sec>|stop] | imuz,<sign> | imus,<sens>\r\n");
     uart_printf("auto: auto,on|off | auto,phase,<label> | auto,duty,<l%%>,<r%%> | auto,spd,<l>,<r> | auto,pid | auto,pid,<left|right|both>,kp,ki,kd[,ff] | auto,sample | auto,stop\r\n");
     print_pid_line("left", 0);
     print_pid_line("right", 1);
@@ -1375,6 +1644,26 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
         print_imu_uart_stats();
         return;
     }
+    if (strcmp(line, "taskstat") == 0) {
+        print_task_stats();
+        return;
+    }
+    if (strcmp(line, "status") == 0) {
+        uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        uint32_t irq_per_s = calc_irq_per_second(ctx, now_ms);
+        emit_human_status(irq_per_s);
+        return;
+    }
+    if (strcmp(line, "report,on") == 0) {
+        s_human_report_enabled = 1u;
+        uart_printf("report=on period=%lums\r\n", (unsigned long)MODE_REPORT_PERIOD_MS);
+        return;
+    }
+    if (strcmp(line, "report,off") == 0) {
+        s_human_report_enabled = 0u;
+        uart_printf("report=off\r\n");
+        return;
+    }
     if (strcmp(line, "linecfg") == 0) {
         print_line_config();
         return;
@@ -1460,6 +1749,27 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
             uart_printf("bmi088=on period=%lums\r\n", ms);
         } else {
             uart_printf("bmi088 parse error: %s\r\n", line);
+        }
+        return;
+    }
+    if (strcmp(line, "imubias") == 0) {
+        start_imu_bias_refine(MODE_IMUBIAS_DEFAULT_SEC);
+        return;
+    }
+    if (strcmp(line, "imubias,stop") == 0) {
+        imubias_cancel("user");
+        return;
+    }
+    if (strncmp(line, "imubias,", 8) == 0) {
+        char *cursor = line + 8;
+        char *endptr;
+        long seconds = strtol(cursor, &endptr, 10);
+        if ((endptr != cursor) && (*endptr == '\0') &&
+            (seconds >= (long)MODE_IMUBIAS_MIN_SEC) &&
+            (seconds <= (long)MODE_IMUBIAS_MAX_SEC)) {
+            start_imu_bias_refine((uint32_t)seconds);
+        } else {
+            uart_printf("imubias parse error: %s\r\n", line);
         }
         return;
     }
@@ -1732,6 +2042,7 @@ void test_task(void *arg)
         emit_event_if_changed(&ctx);
 
         now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        service_imu_bias_refine(now_ms);
         {
             uint32_t period = MODE_REPORT_PERIOD_MS;
 
@@ -1744,9 +2055,14 @@ void test_task(void *arg)
                 irq_per_s = calc_irq_per_second(&ctx, now_ms);
                 if (s_bmi088_diag_mode != 0u) {
                     emit_bmi088_diag_line();
+                } else if (s_imu_only_mode != 0u) {
+                    app_state_snapshot_t snapshot;
+
+                    app_state_get_snapshot(&snapshot);
+                    emit_imu_only(&snapshot);
                 } else if (ctx.auto_stream_enabled != 0u) {
                     emit_auto_sample(&ctx, now_ms, irq_per_s);
-                } else {
+                } else if (s_human_report_enabled != 0u) {
                     emit_human_status(irq_per_s);
                 }
             }

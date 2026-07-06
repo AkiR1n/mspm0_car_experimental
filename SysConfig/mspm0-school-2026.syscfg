@@ -207,7 +207,7 @@ PWM1.ccp1PinConfig.passedPeripheralType = scripting.forceWrite("Digital");
 PWM1.ccp1PinConfig.$name                = "ti_driverlib_gpio_GPIOPinGeneric1";
 
 SPI1.$name                      = "SPI_BMI088";
-SPI1.targetBitRate              = 1000000;
+SPI1.targetBitRate              = 4000000;
 SPI1.polarity                   = "1";
 SPI1.phase                      = "1";
 SPI1.dataSize                   = 8;

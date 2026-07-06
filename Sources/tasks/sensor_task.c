@@ -7,6 +7,7 @@
 
 #include "app_state.h"
 #include "chassis_system.h"
+#include "clock.h"
 #include "imu_drv.h"
 #include "line_sensor.h"
 #include "uart_printf.h"
@@ -14,6 +15,8 @@
 #define SENSOR_TASK_PERIOD_MS  10U
 #define SENSOR_TASK_ENABLE_IMU 1U
 #define SENSOR_TASK_GYRO_Z_ABS_MAX_DPS 450.0f
+#define SENSOR_TASK_BMI088_DEFAULT_DT_US (SENSOR_TASK_PERIOD_MS * 1000U)
+#define SENSOR_TASK_BMI088_MAX_DT_US     50000U
 
 static const imu_cfg_t k_main_imu_cfg = {
     .backend = IMU_BACKEND_BMI088,
@@ -75,6 +78,7 @@ void sensor_task(void *arg)
     TickType_t next;
     TickType_t last_retry_tick = 0;
     uint32_t retry_count = 0u;
+    uint32_t last_imu_us = 0u;
     uint8_t imu_initialized = 0u;
     imu_t *imu;
     line_sensor_t *line_sensor;
@@ -104,6 +108,7 @@ void sensor_task(void *arg)
                 ((now - last_retry_tick) >= pdMS_TO_TICKS(1000))) {
                 if (Imu_Init(imu, &k_main_imu_cfg) == 0) {
                     imu_initialized = 1u;
+                    last_imu_us = mspm0_now_us();
                     retry_count = 0u;
                     uart_printf("sensor: imu init ok backend=%s\r\n",
                                 Imu_BackendName(imu->cfg.backend));
@@ -115,11 +120,25 @@ void sensor_task(void *arg)
                 last_retry_tick = now;
             }
         } else {
-            Imu_Refresh(imu, SENSOR_TASK_PERIOD_MS);
+            if (imu->cfg.backend == IMU_BACKEND_BMI088) {
+                uint32_t now_us = mspm0_now_us();
+                uint32_t dt_us = now_us - last_imu_us;
+
+                if ((last_imu_us == 0u) ||
+                    (dt_us == 0u) ||
+                    (dt_us > SENSOR_TASK_BMI088_MAX_DT_US)) {
+                    dt_us = SENSOR_TASK_BMI088_DEFAULT_DT_US;
+                }
+                last_imu_us = now_us;
+                Imu_RefreshUs(imu, dt_us);
+            } else {
+                Imu_Refresh(imu, SENSOR_TASK_PERIOD_MS);
+            }
             if ((imu->ready == 0u) &&
                 !((imu->cfg.backend == IMU_BACKEND_BMI088) &&
                   (imu->cfg.estimate_gyro_bias != 0u) &&
-                  (imu->bias_committed == 0u))) {
+                  (imu->bias_committed == 0u)) &&
+                !(imu->cfg.backend == IMU_BACKEND_WIT_UART)) {
                 imu_initialized = 0u;
             }
         }

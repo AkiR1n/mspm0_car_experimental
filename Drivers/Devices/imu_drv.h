@@ -87,6 +87,9 @@ void Imu_Refresh(imu_t *imu, uint32_t dt_ms);
 void Imu_RefreshUs(imu_t *imu, uint32_t dt_us);
 void Imu_SetGyroZSign(imu_t *imu, float sign);
 void Imu_SetGyroSensOverride(imu_t *imu, float sens);
+void Imu_ApplyGyroZBiasRefinement(imu_t *imu,
+                                   float gyro_z_residual_dps,
+                                   float gyro_z_nominal_residual_dps);
 const char *Imu_BackendName(imu_backend_t backend);
 
 #endif
