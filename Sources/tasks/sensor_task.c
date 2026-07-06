@@ -17,6 +17,10 @@
 #define SENSOR_TASK_GYRO_Z_ABS_MAX_DPS 450.0f
 #define SENSOR_TASK_BMI088_DEFAULT_DT_US (SENSOR_TASK_PERIOD_MS * 1000U)
 #define SENSOR_TASK_BMI088_MAX_DT_US     50000U
+#define SENSOR_TASK_GYRO_Z_FILTER_ALPHA  0.30f
+#define SENSOR_TASK_GYRO_Z_SPIKE_DPS     150.0f
+#define SENSOR_TASK_BMI088_GYRO_Z_SIGN   (-1.0f)
+#define SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE 0.0f
 
 static const imu_cfg_t k_main_imu_cfg = {
     .backend = IMU_BACKEND_BMI088,
@@ -37,8 +41,8 @@ static const imu_cfg_t k_main_imu_cfg = {
     .accel_axis_sign = { 1, 1, 1 },
     .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
     .gyro_axis_sign = { 1, 1, 1 },
-    .gyro_z_sign = -1.0f,
-    .gyro_sens_override = 0.0f,
+    .gyro_z_sign = SENSOR_TASK_BMI088_GYRO_Z_SIGN,
+    .gyro_sens_override = SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE,
 };
 
 static float absf_local(float value)
@@ -46,7 +50,9 @@ static float absf_local(float value)
     return (value < 0.0f) ? -value : value;
 }
 
-static uint32_t sensor_task_get_imu_faults(const imu_t *imu)
+static uint32_t sensor_task_get_imu_faults(const imu_t *imu,
+                                           float gyro_z_delta,
+                                           uint8_t dt_invalid)
 {
     uint32_t flags = 0u;
 
@@ -70,6 +76,12 @@ static uint32_t sensor_task_get_imu_faults(const imu_t *imu)
     } else if (absf_local(imu->gyro_z) > SENSOR_TASK_GYRO_Z_ABS_MAX_DPS) {
         flags |= APP_IMU_FAULT_GYRO_SATURATED;
     }
+    if (absf_local(gyro_z_delta) > SENSOR_TASK_GYRO_Z_SPIKE_DPS) {
+        flags |= APP_IMU_FAULT_GYRO_SPIKE;
+    }
+    if (dt_invalid != 0u) {
+        flags |= APP_IMU_FAULT_DT_INVALID;
+    }
     return flags;
 }
 
@@ -79,6 +91,10 @@ void sensor_task(void *arg)
     TickType_t last_retry_tick = 0;
     uint32_t retry_count = 0u;
     uint32_t last_imu_us = 0u;
+    float last_gyro_z = 0.0f;
+    float gyro_z_filt = 0.0f;
+    uint8_t have_last_gyro_z = 0u;
+    uint8_t gyro_z_filter_ready = 0u;
     uint8_t imu_initialized = 0u;
     imu_t *imu;
     line_sensor_t *line_sensor;
@@ -97,6 +113,8 @@ void sensor_task(void *arg)
 
     for (;;) {
         chassis_feedback_t feedback;
+        float gyro_z_delta = 0.0f;
+        uint8_t imu_dt_invalid = 0u;
 
         memset(&feedback, 0, sizeof(feedback));
 
@@ -128,6 +146,7 @@ void sensor_task(void *arg)
                     (dt_us == 0u) ||
                     (dt_us > SENSOR_TASK_BMI088_MAX_DT_US)) {
                     dt_us = SENSOR_TASK_BMI088_DEFAULT_DT_US;
+                    imu_dt_invalid = 1u;
                 }
                 last_imu_us = now_us;
                 Imu_RefreshUs(imu, dt_us);
@@ -161,6 +180,28 @@ void sensor_task(void *arg)
         imu->stable_ms = 0u;
 #endif
 
+        if ((imu->ready != 0u) && (imu->bias_committed != 0u)) {
+            if (have_last_gyro_z != 0u) {
+                gyro_z_delta = imu->gyro_z - last_gyro_z;
+            }
+            last_gyro_z = imu->gyro_z;
+            have_last_gyro_z = 1u;
+
+            if (gyro_z_filter_ready == 0u) {
+                gyro_z_filt = imu->gyro_z;
+                gyro_z_filter_ready = 1u;
+            } else {
+                gyro_z_filt += SENSOR_TASK_GYRO_Z_FILTER_ALPHA *
+                               (imu->gyro_z - gyro_z_filt);
+            }
+        } else {
+            gyro_z_delta = 0.0f;
+            last_gyro_z = 0.0f;
+            gyro_z_filt = 0.0f;
+            have_last_gyro_z = 0u;
+            gyro_z_filter_ready = 0u;
+        }
+
         LineSensor_Refresh(line_sensor);
 
         feedback.dt_s = (float)SENSOR_TASK_PERIOD_MS / 1000.0f;
@@ -172,11 +213,15 @@ void sensor_task(void *arg)
         feedback.imu_ready = imu->ready;
         feedback.imu_stable = imu->stable;
         feedback.imu_bias_committed = imu->bias_committed;
-        feedback.imu_fault_flags = sensor_task_get_imu_faults(imu);
+        feedback.imu_fault_flags = sensor_task_get_imu_faults(imu,
+                                                              gyro_z_delta,
+                                                              imu_dt_invalid);
         feedback.yaw_deg = imu->yaw_deg;
         feedback.yaw_raw_deg = imu->yaw_deg_raw;
         feedback.yaw_rel_deg = imu->yaw_rel_deg;
         feedback.gyro_z = imu->gyro_z;
+        feedback.gyro_z_filt = gyro_z_filt;
+        feedback.gyro_z_delta = gyro_z_delta;
         feedback.gyro_z_raw = imu->gyro_z_raw;
         feedback.gyro_z_bias = imu->gyro_z_bias;
         feedback.pitch_deg = imu->pitch_deg;

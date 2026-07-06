@@ -256,3 +256,52 @@ Conclusion:
   `<0.3..0.5 deg / 180 s`.
 - The main remaining work before vehicle yaw tuning is dynamic rotation testing:
   positive and negative `360/720 deg` turns using the nominal `yawn` field first.
+
+## Conservative Branch Plan
+
+Branch: `feature/yaw-conservative`
+
+Purpose:
+
+- Keep the verified `imubias,60` static baseline.
+- Add low-risk yaw hardening for vehicle tests.
+- Avoid Kalman, encoder correction, INT3, and Bosch data sync in this branch.
+
+Implemented additions:
+
+- New IMU fault flags:
+  - `APP_IMU_FAULT_GYRO_SPIKE`
+  - `APP_IMU_FAULT_DT_INVALID`
+- `sensor_task` now tracks:
+  - `gyro_z_filt`: light IIR yaw-rate observation, `alpha=0.30`
+  - `gyro_z_delta`: sample-to-sample corrected gyro_z change
+- `sensor_task` flags:
+  - `abs(gyro_z) > 450 dps` as saturated
+  - `abs(gyro_z_delta) > 150 dps` as spike
+  - `dt_us == 0` or `dt_us > 50 ms` as invalid dt
+- Yaw integration still uses corrected `gyro_z`.
+- Yaw controller rate feed-forward now uses `gyro_z_filt`.
+- BMI088 `imu:` log includes:
+  - `gzf`
+  - `dgz`
+  - `imuf`
+- Main BMI088 yaw tuning parameters are centralized in `sensor_task.c`:
+  - `SENSOR_TASK_BMI088_GYRO_Z_SIGN`
+  - `SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE`
+  - `SENSOR_TASK_GYRO_Z_FILTER_ALPHA`
+  - `SENSOR_TASK_GYRO_Z_SPIKE_DPS`
+
+Build:
+
+```sh
+cmake --build build
+```
+
+Result: passed.
+
+Still intentionally not implemented in this branch:
+
+- Static online bias learning.
+- Encoder yaw-rate correction.
+- Two-state yaw Kalman.
+- INT3 timestamping.

@@ -1131,7 +1131,7 @@ static float run_gap_traverse(main_task_ctx_t *ctx,
         heading_term = YawController_Update(yaw_controller,
                                             ctx->hold_heading_deg,
                                             feedback->yaw_deg,
-                                            feedback->gyro_z,
+                                            feedback->gyro_z_filt,
                                             MAIN_DT_S);
     } else {
         ctx->heading_error_deg = 0.0f;
@@ -1234,7 +1234,7 @@ static uint8_t run_final_a_heading_align(main_task_ctx_t *ctx,
     heading_term = YawController_Update(yaw_controller,
                                         target_heading_deg,
                                         feedback->yaw_deg,
-                                        feedback->gyro_z,
+                                        feedback->gyro_z_filt,
                                         MAIN_DT_S);
     command->w_radps = clampf(apply_heading_steer_sign(heading_term),
                               -MAIN_FINAL_A_ALIGN_W_LIMIT_RADPS,
@@ -1336,7 +1336,7 @@ static uint8_t run_arc_exit_heading_align(main_task_ctx_t *ctx,
     heading_term = YawController_Update(yaw_controller,
                                         target_heading_deg,
                                         feedback->yaw_deg,
-                                        feedback->gyro_z,
+                                        feedback->gyro_z_filt,
                                         MAIN_DT_S);
     command->w_radps = clampf(apply_heading_steer_sign(heading_term),
                               -w_limit_radps,
@@ -1426,7 +1426,7 @@ static float update_heading_hold(main_task_ctx_t *ctx,
         return YawController_Update(yaw_controller,
                                     pid_target,
                                     feedback->yaw_deg,
-                                    feedback->gyro_z,
+                                    feedback->gyro_z_filt,
                                     MAIN_DT_S);
     }
 

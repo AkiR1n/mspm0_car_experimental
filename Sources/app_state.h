@@ -10,6 +10,8 @@
 #define APP_IMU_FAULT_GYRO_INVALID    (1u << 3)
 #define APP_IMU_FAULT_GYRO_SATURATED  (1u << 4)
 #define APP_IMU_FAULT_BIAS_PENDING    (1u << 5)
+#define APP_IMU_FAULT_GYRO_SPIKE      (1u << 6)
+#define APP_IMU_FAULT_DT_INVALID      (1u << 7)
 
 typedef struct {
     float    dt_s;
@@ -26,6 +28,8 @@ typedef struct {
     float    yaw_raw_deg;
     float    yaw_rel_deg;
     float    gyro_z;
+    float    gyro_z_filt;
+    float    gyro_z_delta;
     float    gyro_z_raw;
     float    gyro_z_bias;
     float    pitch_deg;

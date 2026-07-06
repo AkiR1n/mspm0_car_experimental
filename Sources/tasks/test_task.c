@@ -834,19 +834,14 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
 
     if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
         uart_printf(
-            "imu: backend=%s yaw=%.3f gz=%.3f "
-            "acc=(%.3f,%.3f,%.3f) gyro=(%.3f,%.3f,%.3f) "
-            "bias=(%.3f,%.3f,%.3f) rdy=%u stb=%u biasok=%u n=%lu up=%lu "
+            "imu: backend=%s yaw=%.3f gz=%.3f gzf=%.3f dgz=%.3f "
+            "bias=(%.3f,%.3f,%.3f) rdy=%u stb=%u biasok=%u n=%lu up=%lu imuf=0x%08lX "
             "note=%s\r\n",
             Imu_BackendName(imu->cfg.backend),
             snapshot->feedback.yaw_deg,
             snapshot->feedback.gyro_z,
-            snapshot->feedback.accel_x,
-            snapshot->feedback.accel_y,
-            snapshot->feedback.accel_z,
-            snapshot->feedback.gyro_x,
-            snapshot->feedback.gyro_y,
-            snapshot->feedback.gyro_z,
+            snapshot->feedback.gyro_z_filt,
+            snapshot->feedback.gyro_z_delta,
             imu->gyro_x_bias,
             imu->gyro_y_bias,
             imu->gyro_z_bias,
@@ -855,6 +850,7 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             (unsigned)imu->bias_committed,
             (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_uptime_ms,
+            (unsigned long)snapshot->feedback.imu_fault_flags,
             (imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw");
         return;
     }
