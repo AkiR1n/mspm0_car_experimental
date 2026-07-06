@@ -386,6 +386,7 @@ static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
             imu->gyro_y_bias = imu->gyro_y_bias_accum * inv_count;
             imu->gyro_z_bias = imu->gyro_z_bias_accum * inv_count;
             imu->gyro_z_nominal_bias = imu->gyro_z_nominal_bias_accum * inv_count;
+            imu->ready = sample.ready;
             imu->bias_committed = 1u;
             imu->stable = 1u;
             imu->stable_ms = imu->uptime_ms;
