@@ -16,16 +16,16 @@
 #define SENSOR_TASK_GYRO_Z_ABS_MAX_DPS 450.0f
 
 static const imu_cfg_t k_main_imu_cfg = {
-    .backend = IMU_BACKEND_WIT_UART,
+    .backend = IMU_BACKEND_BMI088,
     .auto_calibration = 0u,
     .warmup_ms = 300u,
     .stable_gyro_threshold = 2.0f,
     .stable_hold_ms = 300u,
-    .estimate_gyro_bias = 0u,
+    .estimate_gyro_bias = 1u,
     .apply_dmp_bias = 0u,
-    .zero_yaw_on_stable = 1u,
-    .integrate_gyro_yaw = 0u,
-    .gyro_bias_sample_ms = 1000u,
+    .zero_yaw_on_stable = 0u,
+    .integrate_gyro_yaw = 1u,
+    .gyro_bias_sample_ms = 5000u,
     .track_gyro_bias = 0u,
     .gyro_bias_track_threshold_dps = 0.30f,
     .gyro_bias_track_hold_ms = 1000u,
@@ -34,7 +34,7 @@ static const imu_cfg_t k_main_imu_cfg = {
     .accel_axis_sign = { 1, 1, 1 },
     .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
     .gyro_axis_sign = { 1, 1, 1 },
-    .gyro_z_sign = -1.0f,
+    .gyro_z_sign = 1.0f,
     .gyro_sens_override = 0.0f,
 };
 

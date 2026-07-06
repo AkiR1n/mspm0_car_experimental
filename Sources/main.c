@@ -16,7 +16,7 @@
 #include "sensor_task.h"
 #include "test_task.h"
 
-#define APP_BMI088_BRINGUP_ONLY  1
+#define APP_BMI088_BRINGUP_ONLY  0
 #define APP_HWT101_BRINGUP_ONLY  0
 
 static void configure_uart_rx_idle_pullups(void)
