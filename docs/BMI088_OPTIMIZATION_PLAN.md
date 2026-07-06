@@ -305,3 +305,72 @@ Still intentionally not implemented in this branch:
 - Encoder yaw-rate correction.
 - Two-state yaw Kalman.
 - INT3 timestamping.
+
+## Assisted Estimator Branch Plan
+
+Branch: `feature/yaw-assisted-estimator`
+
+Purpose:
+
+- Start from `feature/yaw-conservative`.
+- Add a small yaw-only estimator for experiments after the conservative branch is
+  proven on the car.
+- Keep the algorithm focused on yaw; do not add roll/pitch/quaternion fusion.
+
+Implemented additions:
+
+- Added `Control/yaw_estimator.c/.h`.
+- Estimator state:
+  - `yaw_deg`
+  - `bias_z_dps`
+  - `yaw_rate_dps`
+  - `confidence`
+  - 2x2 covariance terms
+- Prediction:
+  - `yaw += (gyro_z_scaled - bias_z) * dt`
+  - `bias_z` is modeled as slowly varying.
+- Static observation:
+  - when the car is confidently still, observe `gyro_z_scaled - bias_z = 0`.
+- `sensor_task` assisted stillness gate:
+  - stop or zero command,
+  - left/right encoder speed near zero,
+  - `abs(gyro_z) <= 0.25 dps`,
+  - accel norm near 1g,
+  - static gyro window std <= `0.12 dps`,
+  - continuous stillness >= `1200 ms`.
+- Automatic estimator bias learning:
+  - enabled only after the stillness gate passes,
+  - updates the estimator's internal `bias_z_dps` through the static-rate
+    observation,
+  - does not modify the driver RAM bias by default,
+  - no flash writes.
+- Manual driver RAM bias refinement remains `imubias,<sec>`.
+- Feedback additions:
+  - `yaw_est_deg`
+  - `yaw_confidence`
+  - `yaw_bias_est_dps`
+  - `yaw_stationary`
+- In this branch, `feedback.yaw_deg` is the estimator yaw; `yaw_raw_deg`
+  remains the underlying BMI088 gyro integral for comparison.
+- BMI088 `imu:` log includes:
+  - `ye`
+  - `yc`
+  - `yb`
+  - `ys`
+
+Build:
+
+```sh
+cmake --build build
+```
+
+Result: passed after changing the Control source glob to `CONFIGURE_DEPENDS` so
+the new estimator source is picked up by CMake.
+
+Still intentionally not implemented:
+
+- Encoder yaw-rate observation in the Kalman update.
+- Known-angle action correction.
+- INT3 timestamping.
+- Automatic driver-bias mutation during normal operation. This is deliberately
+  off by default so it does not compete with manual `imubias,<sec>`.

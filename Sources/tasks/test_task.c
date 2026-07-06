@@ -834,11 +834,16 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
 
     if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
         uart_printf(
-            "imu: backend=%s yaw=%.3f gz=%.3f gzf=%.3f dgz=%.3f "
-            "bias=(%.3f,%.3f,%.3f) rdy=%u stb=%u biasok=%u n=%lu up=%lu imuf=0x%08lX "
+            "imu: backend=%s yaw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
+            "gz=%.3f gzf=%.3f dgz=%.3f bias=(%.3f,%.3f,%.3f) "
+            "rdy=%u stb=%u biasok=%u n=%lu up=%lu imuf=0x%08lX "
             "note=%s\r\n",
             Imu_BackendName(imu->cfg.backend),
             snapshot->feedback.yaw_deg,
+            snapshot->feedback.yaw_est_deg,
+            snapshot->feedback.yaw_confidence,
+            snapshot->feedback.yaw_bias_est_dps,
+            (unsigned)snapshot->feedback.yaw_stationary,
             snapshot->feedback.gyro_z,
             snapshot->feedback.gyro_z_filt,
             snapshot->feedback.gyro_z_delta,

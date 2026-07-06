@@ -41,7 +41,7 @@ set(APP_SOURCES
 file(GLOB MSPM0_SUPPORT_SOURCES "./Drivers/MSPM0/*.c")
 file(GLOB HAL_SOURCES "./Drivers/Hal/*.c")
 file(GLOB DEVICE_SOURCES "./Drivers/Devices/*.c")
-file(GLOB CONTROL_SOURCES "./Control/*.c")
+file(GLOB CONTROL_SOURCES CONFIGURE_DEPENDS "./Control/*.c")
 set(LINE_SENSOR_SOURCES ./Drivers/LineTracker/linetracker.c)
 file(GLOB MPU6050_SOURCES "./Drivers/MPU6050/*.c")
 set(OLED_SOURCES ./Drivers/OLED_Hardware_I2C/oled_hardware_i2c.c)

@@ -25,11 +25,15 @@ typedef struct {
     uint8_t  imu_bias_committed;
     uint32_t imu_fault_flags;
     float    yaw_deg;
+    float    yaw_est_deg;
+    float    yaw_confidence;
     float    yaw_raw_deg;
     float    yaw_rel_deg;
     float    gyro_z;
     float    gyro_z_filt;
     float    gyro_z_delta;
+    float    yaw_bias_est_dps;
+    uint8_t  yaw_stationary;
     float    gyro_z_raw;
     float    gyro_z_bias;
     float    pitch_deg;
