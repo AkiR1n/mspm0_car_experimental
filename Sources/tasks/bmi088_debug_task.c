@@ -14,7 +14,7 @@
 #define BMI088_DEBUG_RETRY_PERIOD_MS   1000U
 #define BMI088_DEBUG_FLOAT_SCALE       1000
 /* Set to a measured lsb/dps value to correct dynamic yaw scale; 0 keeps BMI088 nominal 65.536. */
-#define BMI088_DEBUG_GYRO_SENS_OVERRIDE 65.3f
+#define BMI088_DEBUG_GYRO_SENS_OVERRIDE 0.0f
 
 typedef struct {
     const char *sign;
