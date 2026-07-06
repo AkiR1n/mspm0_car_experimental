@@ -34,7 +34,7 @@ static const imu_cfg_t k_main_imu_cfg = {
     .accel_axis_sign = { 1, 1, 1 },
     .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
     .gyro_axis_sign = { 1, 1, 1 },
-    .gyro_z_sign = 1.0f,
+    .gyro_z_sign = -1.0f,
     .gyro_sens_override = 0.0f,
 };
 

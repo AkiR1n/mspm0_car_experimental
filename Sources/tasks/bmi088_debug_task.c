@@ -152,7 +152,7 @@ void bmi088_debug_task(void *arg)
         .accel_axis_sign = { 1, 1, 1 },
         .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
         .gyro_axis_sign = { 1, 1, 1 },
-        .gyro_z_sign = 1.0f,
+        .gyro_z_sign = -1.0f,
         .gyro_sens_override = BMI088_DEBUG_GYRO_SENS_OVERRIDE,
     };
 
