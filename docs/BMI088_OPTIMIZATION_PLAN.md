@@ -374,3 +374,40 @@ Still intentionally not implemented:
 - INT3 timestamping.
 - Automatic driver-bias mutation during normal operation. This is deliberately
   off by default so it does not compete with manual `imubias,<sec>`.
+
+## Assisted Estimator Static Validation
+
+Firmware:
+
+- Branch: `feature/yaw-assisted-estimator`
+- Commit: `8f5bd88`
+- Flashed with `JLinkExe -CommandFile /tmp/jlink-flash-1000.jlink`
+- J-Link VTref during flash: `3.320 V`
+
+Manual refinement after reset:
+
+```text
+imubias,done,applied=1,count=1201,mean=-0.003591,std=0.076038,max=0.238800,old_bias=-0.051117,new_bias=-0.054708,old_nominal_bias=-0.051117,new_nominal_bias=-0.054708
+```
+
+Static drift command:
+
+```sh
+python3 tools/measure_bmi088_drift.py --port /dev/ttyUSB0 --duration 180 --period-ms 200 --json
+```
+
+Result:
+
+| Duration | Samples | Stable/bias samples | Yaw drift | Endpoint drift rate | Fit drift rate | gyro_z mean | gyro_z max abs | gyro_z bias |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 181.800 s | 910 | 910 | -0.021 deg | -0.000116 dps | -0.000133 dps | +0.005185 dps | 0.238 dps | -0.055 dps |
+
+Notes:
+
+- `yaw_deg` in this branch is estimator yaw.
+- `yaw_raw_deg` remains the underlying BMI088 gyro integral for comparison.
+- The result is better than the baseline `imubias,60` static test
+  (`-0.156 deg / 181.6 s`), but this branch still needs dynamic testing before
+  it should be trusted for closed-loop turns.
+- Dynamic tests are intentionally left for manual vehicle handling:
+  positive/negative `360 deg` and `720 deg` at low speed first.
