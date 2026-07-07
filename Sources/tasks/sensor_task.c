@@ -12,6 +12,7 @@
 #include "line_sensor.h"
 #include "uart_printf.h"
 #include "yaw_estimator.h"
+#include "yaw_quat_ekf.h"
 
 #define SENSOR_TASK_PERIOD_MS  10U
 #define SENSOR_TASK_ENABLE_IMU 1U
@@ -23,6 +24,8 @@
 #define SENSOR_TASK_BMI088_GYRO_Z_SIGN   (-1.0f)
 #define SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE 0.0f
 #define SENSOR_TASK_YAW_ESTIMATOR_ENABLE 1U
+#define SENSOR_TASK_QUAT_EKF_ENABLE      1U
+#define SENSOR_TASK_QUAT_EKF_YAWRATE_ENABLE 1U
 #define SENSOR_TASK_AUTO_BIAS_ENABLE     0U
 #define SENSOR_TASK_STILL_SPEED_MAX_MPS  0.015f
 #define SENSOR_TASK_STILL_GYRO_MAX_DPS   0.25f
@@ -37,6 +40,15 @@ static const yaw_estimator_cfg_t k_yaw_estimator_cfg = {
     .process_yaw_var = 0.0005f,
     .process_bias_var = 0.0000005f,
     .static_rate_var = 0.0025f,
+};
+
+static const yaw_quat_ekf_cfg_t k_yaw_quat_ekf_cfg = {
+    .process_var = 0.00008f,
+    .accel_var = 0.030f,
+    .accel_norm_min = 8.30f,
+    .accel_norm_max = 11.30f,
+    .accel_residual_max = 0.35f,
+    .max_correction_rad = 0.030f,
 };
 
 static const imu_cfg_t k_main_imu_cfg = {
@@ -194,9 +206,11 @@ void sensor_task(void *arg)
     uint32_t still_sample_count = 0u;
     uint32_t still_hold_ms = 0u;
     yaw_estimator_t yaw_estimator;
+    yaw_quat_ekf_t yaw_quat_ekf;
     uint8_t have_last_gyro_z = 0u;
     uint8_t gyro_z_filter_ready = 0u;
     uint8_t yaw_estimator_ready = 0u;
+    uint8_t yaw_quat_ekf_ready = 0u;
     uint8_t imu_initialized = 0u;
     imu_t *imu;
     line_sensor_t *line_sensor;
@@ -213,6 +227,7 @@ void sensor_task(void *arg)
 
     next = xTaskGetTickCount();
     memset(&yaw_estimator, 0, sizeof(yaw_estimator));
+    memset(&yaw_quat_ekf, 0, sizeof(yaw_quat_ekf));
 
     for (;;) {
         chassis_feedback_t feedback;
@@ -225,6 +240,7 @@ void sensor_task(void *arg)
         uint8_t yaw_stationary = 0u;
         uint32_t imu_dt_us_for_estimator = SENSOR_TASK_BMI088_DEFAULT_DT_US;
         uint8_t imu_dt_invalid = 0u;
+        float gyro_z_for_yaw = 0.0f;
 
         memset(&feedback, 0, sizeof(feedback));
         memset(&command_snapshot, 0, sizeof(command_snapshot));
@@ -240,8 +256,9 @@ void sensor_task(void *arg)
                     imu_initialized = 1u;
                     last_imu_us = mspm0_now_us();
                     retry_count = 0u;
-                    uart_printf("sensor: imu init ok backend=%s\r\n",
-                                Imu_BackendName(imu->cfg.backend));
+                    uart_printf("sensor: imu init ok backend=%s quat=%u\r\n",
+                                Imu_BackendName(imu->cfg.backend),
+                                (unsigned)SENSOR_TASK_QUAT_EKF_ENABLE);
                 } else {
                     ++retry_count;
                     uart_printf("sensor: imu init failed, retry=%u\r\n",
@@ -294,18 +311,45 @@ void sensor_task(void *arg)
 #endif
 
         if ((imu->ready != 0u) && (imu->bias_committed != 0u)) {
-            if (have_last_gyro_z != 0u) {
-                gyro_z_delta = imu->gyro_z - last_gyro_z;
+            gyro_z_for_yaw = imu->gyro_z;
+#if SENSOR_TASK_QUAT_EKF_ENABLE
+            if (imu->cfg.backend == IMU_BACKEND_BMI088) {
+                float dt_s = (float)imu_dt_us_for_estimator / 1000000.0f;
+
+                if (yaw_quat_ekf_ready == 0u) {
+                    YawQuatEkf_Init(&yaw_quat_ekf);
+                    yaw_quat_ekf_ready = 1u;
+                }
+                YawQuatEkf_Update(&yaw_quat_ekf,
+                                  &k_yaw_quat_ekf_cfg,
+                                  imu->gyro_x,
+                                  imu->gyro_y,
+                                  imu->gyro_z,
+                                  imu->accel_x,
+                                  imu->accel_y,
+                                  imu->accel_z,
+                                  dt_s);
+#if SENSOR_TASK_QUAT_EKF_YAWRATE_ENABLE
+                gyro_z_for_yaw =
+                    YawQuatEkf_ProjectYawRateDps(&yaw_quat_ekf,
+                                                 imu->gyro_x,
+                                                 imu->gyro_y,
+                                                 imu->gyro_z);
+#endif
             }
-            last_gyro_z = imu->gyro_z;
+#endif
+            if (have_last_gyro_z != 0u) {
+                gyro_z_delta = gyro_z_for_yaw - last_gyro_z;
+            }
+            last_gyro_z = gyro_z_for_yaw;
             have_last_gyro_z = 1u;
 
             if (gyro_z_filter_ready == 0u) {
-                gyro_z_filt = imu->gyro_z;
+                gyro_z_filt = gyro_z_for_yaw;
                 gyro_z_filter_ready = 1u;
             } else {
                 gyro_z_filt += SENSOR_TASK_GYRO_Z_FILTER_ALPHA *
-                               (imu->gyro_z - gyro_z_filt);
+                               (gyro_z_for_yaw - gyro_z_filt);
             }
         } else {
             gyro_z_delta = 0.0f;
@@ -318,7 +362,9 @@ void sensor_task(void *arg)
             still_sample_count = 0u;
             still_hold_ms = 0u;
             yaw_estimator_ready = 0u;
+            yaw_quat_ekf_ready = 0u;
             memset(&yaw_estimator, 0, sizeof(yaw_estimator));
+            memset(&yaw_quat_ekf, 0, sizeof(yaw_quat_ekf));
         }
 
 #if SENSOR_TASK_YAW_ESTIMATOR_ENABLE
@@ -328,7 +374,7 @@ void sensor_task(void *arg)
             float dt_s = (float)imu_dt_us_for_estimator / 1000000.0f;
             uint8_t still_candidate;
 
-            gyro_z_scaled = imu->gyro_z + imu->gyro_z_bias;
+            gyro_z_scaled = gyro_z_for_yaw + imu->gyro_z_bias;
             if (yaw_estimator_ready == 0u) {
                 YawEstimator_Init(&yaw_estimator, imu->yaw_deg, imu->gyro_z_bias);
                 yaw_estimator_ready = 1u;
@@ -342,7 +388,7 @@ void sensor_task(void *arg)
                 ((command_is_stationary(&command_snapshot) != 0u) &&
                  (absf_local(Encoder_GetSpeedMps(left_encoder)) <= SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
                  (absf_local(Encoder_GetSpeedMps(right_encoder)) <= SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
-                 (absf_local(imu->gyro_z) <= SENSOR_TASK_STILL_GYRO_MAX_DPS) &&
+                 (absf_local(gyro_z_for_yaw) <= SENSOR_TASK_STILL_GYRO_MAX_DPS) &&
                  (accel_norm_is_static(imu) != 0u)) ? 1u : 0u;
 
             if (still_candidate != 0u) {
@@ -351,8 +397,8 @@ void sensor_task(void *arg)
                 if (still_hold_ms < SENSOR_TASK_STILL_HOLD_MS) {
                     still_hold_ms += SENSOR_TASK_PERIOD_MS;
                 }
-                still_gyro_sum += imu->gyro_z;
-                still_gyro_sum_sq += imu->gyro_z * imu->gyro_z;
+                still_gyro_sum += gyro_z_for_yaw;
+                still_gyro_sum_sq += gyro_z_for_yaw * gyro_z_for_yaw;
                 ++still_sample_count;
 
                 stddev = sensor_task_stddev_from_sums(still_gyro_sum,
@@ -386,6 +432,11 @@ void sensor_task(void *arg)
             estimator_yaw_deg = yaw_estimator.yaw_deg;
             estimator_bias_z = yaw_estimator.bias_z_dps;
             estimator_confidence = yaw_estimator.confidence;
+#if SENSOR_TASK_QUAT_EKF_ENABLE
+            if (yaw_quat_ekf_ready != 0u) {
+                estimator_confidence *= YawQuatEkf_GetConfidence(&yaw_quat_ekf);
+            }
+#endif
         } else
 #endif
         {
@@ -414,11 +465,13 @@ void sensor_task(void *arg)
         feedback.yaw_confidence = estimator_confidence;
         feedback.yaw_raw_deg = imu->yaw_deg_raw;
         feedback.yaw_rel_deg = imu->yaw_rel_deg;
-        feedback.gyro_z = imu->gyro_z;
+        feedback.gyro_z = gyro_z_for_yaw;
         feedback.gyro_z_filt = gyro_z_filt;
         feedback.gyro_z_delta = gyro_z_delta;
         feedback.yaw_bias_est_dps = estimator_bias_z;
         feedback.yaw_stationary = yaw_stationary;
+        feedback.yaw_source =
+            ((yaw_quat_ekf_ready != 0u) && (imu->cfg.backend == IMU_BACKEND_BMI088)) ? 1u : 0u;
         feedback.gyro_z_raw = imu->gyro_z_raw;
         feedback.gyro_z_bias = imu->gyro_z_bias;
         feedback.pitch_deg = imu->pitch_deg;

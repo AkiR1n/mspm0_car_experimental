@@ -34,6 +34,7 @@ typedef struct {
     float    gyro_z_delta;
     float    yaw_bias_est_dps;
     uint8_t  yaw_stationary;
+    uint8_t  yaw_source;
     float    gyro_z_raw;
     float    gyro_z_bias;
     float    pitch_deg;

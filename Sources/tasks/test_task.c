@@ -856,7 +856,9 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_uptime_ms,
             (unsigned long)snapshot->feedback.imu_fault_flags,
-            (imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw");
+            (snapshot->feedback.yaw_source == 1u) ?
+                "quat_projected_yawrate_no_abs_yaw" :
+                ((imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw"));
         return;
     }
 
