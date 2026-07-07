@@ -1,6 +1,6 @@
 #include "yaw_quat_ekf.h"
 
-#include <math.h>
+#include "yaw_mathacl.h"
 
 #define YAW_QUAT_EKF_DEG_TO_RAD 0.017453292519943295f
 #define YAW_QUAT_EKF_RAD_TO_DEG 57.29577951308232f
@@ -36,7 +36,7 @@ static void yaw_quat_normalize(yaw_quat_ekf_t *ekf)
         return;
     }
 
-    inv_norm = 1.0f / sqrtf(norm_sq);
+    inv_norm = 1.0f / YawMathAcl_SqrtfNonNegative(norm_sq);
     ekf->q0 *= inv_norm;
     ekf->q1 *= inv_norm;
     ekf->q2 *= inv_norm;
@@ -164,7 +164,7 @@ void YawQuatEkf_Update(yaw_quat_ekf_t *ekf,
     if (accel_norm_sq <= 0.000001f) {
         return;
     }
-    accel_norm = sqrtf(accel_norm_sq);
+    accel_norm = YawMathAcl_SqrtfNonNegative(accel_norm_sq);
     if ((accel_norm < accel_norm_min) || (accel_norm > accel_norm_max)) {
         return;
     }
@@ -185,7 +185,7 @@ void YawQuatEkf_Update(yaw_quat_ekf_t *ekf,
     ex = (gy * az) - (gz * ay);
     ey = (gz * ax) - (gx * az);
     ez = (gx * ay) - (gy * ax);
-    residual_norm = sqrtf((ex * ex) + (ey * ey) + (ez * ez));
+    residual_norm = YawMathAcl_SqrtfNonNegative((ex * ex) + (ey * ey) + (ez * ez));
     ekf->accel_residual = residual_norm;
     if (residual_norm > accel_residual_max) {
         return;
@@ -198,7 +198,7 @@ void YawQuatEkf_Update(yaw_quat_ekf_t *ekf,
     dx = k_roll * ex;
     dy = k_pitch * ey;
     dz = k_yaw * ez;
-    correction_norm = sqrtf((dx * dx) + (dy * dy) + (dz * dz));
+    correction_norm = YawMathAcl_SqrtfNonNegative((dx * dx) + (dy * dy) + (dz * dz));
     if ((correction_norm > max_correction_rad) && (correction_norm > 0.0f)) {
         float scale = max_correction_rad / correction_norm;
 
@@ -246,7 +246,7 @@ float YawQuatEkf_ProjectYawRateDps(const yaw_quat_ekf_t *ekf,
 
     roll_x = 1.0f - (2.0f * ((q1 * q1) + (q2 * q2)));
     roll_y = 2.0f * ((q0 * q1) + (q2 * q3));
-    roll_norm = sqrtf((roll_x * roll_x) + (roll_y * roll_y));
+    roll_norm = YawMathAcl_SqrtfNonNegative((roll_x * roll_x) + (roll_y * roll_y));
     if (roll_norm <= 0.0001f) {
         return gyro_z_dps;
     }
@@ -254,7 +254,7 @@ float YawQuatEkf_ProjectYawRateDps(const yaw_quat_ekf_t *ekf,
     sin_roll = roll_y / roll_norm;
     cos_roll = roll_x / roll_norm;
     sin_pitch = yaw_quat_clampf(2.0f * ((q0 * q2) - (q3 * q1)), -0.98f, 0.98f);
-    cos_pitch = sqrtf(1.0f - (sin_pitch * sin_pitch));
+    cos_pitch = YawMathAcl_SqrtfNonNegative(1.0f - (sin_pitch * sin_pitch));
     if (yaw_quat_absf(cos_pitch) < 0.30f) {
         return gyro_z_dps;
     }
