@@ -38,6 +38,18 @@
 #define MODE_IMUBIAS_ABS_LIMIT_DPS   2.0f
 #define MODE_IMUBIAS_STD_LIMIT_DPS   0.25f
 #define MODE_IMUBIAS_MEAN_LIMIT_DPS  0.25f
+#define MODE_KEY_LONG_PRESS_MS       800U
+#define MODE_KEY_DOUBLE_CLICK_MS     350U
+#define MODE_ANGLE_STEP_MAX_COUNT    2U
+#define MODE_ANGLE_DT_S              ((float)MODE_TASK_PERIOD_MS / 1000.0f)
+#define MODE_ANGLE_W_LIMIT_RADPS     1.20f
+#define MODE_ANGLE_W_MIN_RADPS       0.35f
+#define MODE_ANGLE_W_MIN_ERROR_DEG   12.0f
+#define MODE_ANGLE_TOL_DEG           3.0f
+#define MODE_ANGLE_GYRO_TOL_DPS      8.0f
+#define MODE_ANGLE_SETTLE_MS         300U
+#define MODE_ANGLE_STEP_TIMEOUT_MS   12000U
+#define MODE_ANGLE_HEADING_STEER_SIGN (-1.0f)
 
 typedef struct {
     GPIO_Regs *port;
@@ -49,7 +61,26 @@ typedef struct {
     uint8_t raw_pressed;
     uint8_t stable_pressed;
     uint8_t same_count;
+    uint8_t click_count;
+    uint8_t long_handled;
+    uint32_t pressed_ms;
+    uint32_t released_ms;
 } mode_key_state_t;
+
+typedef struct {
+    uint8_t active;
+    uint8_t step_index;
+    uint8_t step_count;
+    float step_delta_deg[MODE_ANGLE_STEP_MAX_COUNT];
+    float target_delta_deg;
+    float traveled_deg;
+    float last_yaw_deg;
+    float home_yaw_deg;
+    uint8_t home_valid;
+    uint32_t step_start_ms;
+    uint32_t settle_ms;
+    pid_controller_t pid;
+} angle_test_state_t;
 
 typedef struct {
     uint8_t active;
@@ -74,6 +105,7 @@ typedef struct {
     uint32_t last_event_seq_seen;
     uint8_t  auto_stream_enabled;
     mode_key_state_t keys[MODE_KEY_COUNT];
+    angle_test_state_t angle;
 } test_task_ctx_t;
 
 static uint8_t  s_imu_only_mode = 0u;
@@ -92,6 +124,19 @@ static const mode_key_desc_t k_mode_keys[MODE_KEY_COUNT] = {
     {GPIO_Switch_Key_2_PORT, GPIO_Switch_Key_2_PIN, "key2"},
     {GPIO_Switch_Key_3_PORT, GPIO_Switch_Key_3_PIN, "key3"},
     {GPIO_Switch_Key_4_PORT, GPIO_Switch_Key_4_PIN, "key4"},
+};
+
+static const pid_config_t k_angle_pid_cfg = {
+    .kp = 0.020f,
+    .ki = 0.0f,
+    .kd = 0.0004f,
+    .out_min = -MODE_ANGLE_W_LIMIT_RADPS,
+    .out_max = MODE_ANGLE_W_LIMIT_RADPS,
+    .integral_min = -0.5f,
+    .integral_max = 0.5f,
+    .d_filter_alpha = 0.90f,
+    .anti_windup_enable = 1u,
+    .mode = PID_MODE_POSITIONAL,
 };
 
 static void format_line_bits(uint8_t bits, char out[8])
@@ -122,6 +167,22 @@ static float clampf(float value, float min_value, float max_value)
 static float mode_absf(float value)
 {
     return (value < 0.0f) ? -value : value;
+}
+
+static float mode_signf(float value)
+{
+    return (value < 0.0f) ? -1.0f : 1.0f;
+}
+
+static float wrap_angle_deg(float angle_deg)
+{
+    while (angle_deg > 180.0f) {
+        angle_deg -= 360.0f;
+    }
+    while (angle_deg < -180.0f) {
+        angle_deg += 360.0f;
+    }
+    return angle_deg;
 }
 
 static char *trim_ascii(char *text)
@@ -502,7 +563,10 @@ static void service_imu_bias_refine(uint32_t now_ms)
         }
 
         taskENTER_CRITICAL();
-        Imu_ApplyGyroZBiasRefinement(imu, mean, mean_nominal);
+        Imu_ApplyGyroZBiasRefinementWithSource(imu,
+                                                mean,
+                                                mean_nominal,
+                                                IMU_BIAS_SOURCE_MANUAL);
         taskEXIT_CRITICAL();
 
         uart_printf("imubias,done,applied=1,count=%lu,mean=%.6f,std=%.6f,max=%.6f,old_bias=%.6f,new_bias=%.6f,old_nominal_bias=%.6f,new_nominal_bias=%.6f\r\n",
@@ -601,6 +665,269 @@ static void apply_twist_command(float v_mps, float w_radps)
     command.v_mps = v_mps;
     command.w_radps = w_radps;
     app_state_set_mode(APP_MODE_TWIST_OPEN);
+    app_state_set_command(&command);
+}
+
+static uint8_t angle_feedback_usable(const chassis_feedback_t *feedback)
+{
+    if (feedback == NULL) {
+        return 0u;
+    }
+    if ((feedback->imu_ready == 0u) ||
+        (feedback->imu_stable == 0u) ||
+        (feedback->imu_bias_committed == 0u) ||
+        (feedback->imu_fault_flags != 0u)) {
+        return 0u;
+    }
+    if ((feedback->yaw_deg < -181.0f) || (feedback->yaw_deg > 181.0f) ||
+        (feedback->gyro_z != feedback->gyro_z)) {
+        return 0u;
+    }
+    return 1u;
+}
+
+static void angle_test_stop(test_task_ctx_t *ctx, const char *reason)
+{
+    if ((ctx != NULL) && (ctx->angle.active != 0u)) {
+        ctx->angle.active = 0u;
+        uart_printf("angle,stop,reason=%s\r\n", (reason != NULL) ? reason : "done");
+    }
+    apply_stop_command();
+}
+
+static void angle_test_begin_step(test_task_ctx_t *ctx,
+                                  const chassis_feedback_t *feedback,
+                                  uint32_t now_ms)
+{
+    if ((ctx == NULL) || (feedback == NULL) ||
+        (ctx->angle.step_index >= ctx->angle.step_count)) {
+        return;
+    }
+
+    ctx->angle.target_delta_deg =
+        ctx->angle.step_delta_deg[ctx->angle.step_index];
+    ctx->angle.traveled_deg = 0.0f;
+    ctx->angle.last_yaw_deg = feedback->yaw_deg;
+    ctx->angle.step_start_ms = now_ms;
+    ctx->angle.settle_ms = 0u;
+    Pid_Reset(&ctx->angle.pid);
+
+    uart_printf("angle,step,%u/%u,target_delta=%.1f,start_yaw=%.1f\r\n",
+                (unsigned)(ctx->angle.step_index + 1u),
+                (unsigned)ctx->angle.step_count,
+                ctx->angle.target_delta_deg,
+                feedback->yaw_deg);
+}
+
+static void angle_test_start(test_task_ctx_t *ctx,
+                             const float *deltas,
+                             uint8_t count,
+                             const char *label)
+{
+    app_challenge_info_t challenge;
+    chassis_feedback_t feedback;
+    chassis_command_t command = {0};
+    float home_yaw_deg;
+    uint8_t home_valid;
+    uint8_t i;
+    uint32_t now_ms;
+
+    if ((ctx == NULL) || (deltas == NULL) ||
+        (count == 0u) || (count > MODE_ANGLE_STEP_MAX_COUNT)) {
+        return;
+    }
+
+    app_state_get_feedback(&feedback);
+    if (angle_feedback_usable(&feedback) == 0u) {
+        uart_printf("angle,start blocked,reason=imu,imuf=0x%08lX\r\n",
+                    (unsigned long)feedback.imu_fault_flags);
+        apply_stop_command();
+        return;
+    }
+
+    app_state_get_challenge(&challenge);
+    if ((challenge.status == APP_CHALLENGE_STATUS_ALIGN) ||
+        (challenge.status == APP_CHALLENGE_STATUS_RUNNING)) {
+        uart_printf("angle,start blocked,reason=challenge,busy=%s\r\n",
+                    app_challenge_name(challenge.active));
+        return;
+    }
+    clear_challenge_runtime(&challenge, APP_CHALLENGE_STATUS_READY, 1u);
+    app_state_set_challenge(&challenge);
+
+    home_yaw_deg = ctx->angle.home_yaw_deg;
+    home_valid = ctx->angle.home_valid;
+    memset(&ctx->angle, 0, sizeof(ctx->angle));
+    ctx->angle.home_yaw_deg = home_yaw_deg;
+    ctx->angle.home_valid = home_valid;
+    Pid_Init(&ctx->angle.pid, &k_angle_pid_cfg);
+    ctx->angle.active = 1u;
+    ctx->angle.step_count = count;
+    for (i = 0u; i < count; ++i) {
+        ctx->angle.step_delta_deg[i] = deltas[i];
+    }
+
+    command.stop = 0u;
+    command.enable_closed_loop = 1u;
+    app_state_set_mode(APP_MODE_ANGLE_TEST);
+    app_state_set_command(&command);
+
+    now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    angle_test_begin_step(ctx, &feedback, now_ms);
+    uart_printf("angle,start,label=%s,steps=%u,yaw=%.1f\r\n",
+                (label != NULL) ? label : "-",
+                (unsigned)count,
+                feedback.yaw_deg);
+}
+
+static void angle_test_start_single(test_task_ctx_t *ctx,
+                                    float delta_deg,
+                                    const char *label)
+{
+    float deltas[1];
+
+    deltas[0] = delta_deg;
+    angle_test_start(ctx, deltas, 1u, label);
+}
+
+static void angle_test_start_pair(test_task_ctx_t *ctx,
+                                  float first_delta_deg,
+                                  float second_delta_deg,
+                                  const char *label)
+{
+    float deltas[2];
+
+    deltas[0] = first_delta_deg;
+    deltas[1] = second_delta_deg;
+    angle_test_start(ctx, deltas, 2u, label);
+}
+
+static void angle_test_record_home(test_task_ctx_t *ctx)
+{
+    chassis_feedback_t feedback;
+
+    if (ctx == NULL) {
+        return;
+    }
+
+    app_state_get_feedback(&feedback);
+    if (angle_feedback_usable(&feedback) == 0u) {
+        uart_printf("angle,home blocked,reason=imu,imuf=0x%08lX\r\n",
+                    (unsigned long)feedback.imu_fault_flags);
+        return;
+    }
+
+    ctx->angle.home_yaw_deg = feedback.yaw_deg;
+    ctx->angle.home_valid = 1u;
+    uart_printf("angle,home=%.1f\r\n", feedback.yaw_deg);
+}
+
+static void angle_test_return_home(test_task_ctx_t *ctx)
+{
+    chassis_feedback_t feedback;
+    float delta_deg;
+
+    if (ctx == NULL) {
+        return;
+    }
+    if (ctx->angle.home_valid == 0u) {
+        uart_printf("angle,return blocked,reason=no_home\r\n");
+        return;
+    }
+
+    app_state_get_feedback(&feedback);
+    if (angle_feedback_usable(&feedback) == 0u) {
+        uart_printf("angle,return blocked,reason=imu,imuf=0x%08lX\r\n",
+                    (unsigned long)feedback.imu_fault_flags);
+        apply_stop_command();
+        return;
+    }
+
+    delta_deg = wrap_angle_deg(ctx->angle.home_yaw_deg - feedback.yaw_deg);
+    angle_test_start_single(ctx, delta_deg, "return_home");
+}
+
+static void service_angle_test(test_task_ctx_t *ctx, uint32_t now_ms)
+{
+    chassis_feedback_t feedback;
+    chassis_command_t command = {0};
+    float yaw_delta;
+    float error_deg;
+    float abs_error;
+    float control_w;
+
+    if ((ctx == NULL) || (ctx->angle.active == 0u)) {
+        return;
+    }
+    if (app_state_get_mode() != APP_MODE_ANGLE_TEST) {
+        ctx->angle.active = 0u;
+        return;
+    }
+
+    app_state_get_feedback(&feedback);
+    if (angle_feedback_usable(&feedback) == 0u) {
+        angle_test_stop(ctx, "imu_fault");
+        return;
+    }
+
+    yaw_delta = wrap_angle_deg(feedback.yaw_deg - ctx->angle.last_yaw_deg);
+    ctx->angle.traveled_deg += yaw_delta;
+    ctx->angle.last_yaw_deg = feedback.yaw_deg;
+    error_deg = ctx->angle.target_delta_deg - ctx->angle.traveled_deg;
+    abs_error = mode_absf(error_deg);
+
+    if ((abs_error <= MODE_ANGLE_TOL_DEG) &&
+        (mode_absf(feedback.gyro_z_filt) <= MODE_ANGLE_GYRO_TOL_DPS)) {
+        if (ctx->angle.settle_ms < MODE_ANGLE_SETTLE_MS) {
+            ctx->angle.settle_ms += MODE_TASK_PERIOD_MS;
+        }
+    } else {
+        ctx->angle.settle_ms = 0u;
+    }
+
+    if (ctx->angle.settle_ms >= MODE_ANGLE_SETTLE_MS) {
+        uart_printf("angle,step_done,%u/%u,target=%.1f,travel=%.1f,error=%.1f,yaw=%.1f\r\n",
+                    (unsigned)(ctx->angle.step_index + 1u),
+                    (unsigned)ctx->angle.step_count,
+                    ctx->angle.target_delta_deg,
+                    ctx->angle.traveled_deg,
+                    error_deg,
+                    feedback.yaw_deg);
+        ++ctx->angle.step_index;
+        if (ctx->angle.step_index >= ctx->angle.step_count) {
+            angle_test_stop(ctx, "done");
+            return;
+        }
+        angle_test_begin_step(ctx, &feedback, now_ms);
+        return;
+    }
+
+    if ((now_ms - ctx->angle.step_start_ms) > MODE_ANGLE_STEP_TIMEOUT_MS) {
+        uart_printf("angle,timeout,target=%.1f,travel=%.1f,error=%.1f,yaw=%.1f\r\n",
+                    ctx->angle.target_delta_deg,
+                    ctx->angle.traveled_deg,
+                    error_deg,
+                    feedback.yaw_deg);
+        angle_test_stop(ctx, "timeout");
+        return;
+    }
+
+    control_w = Pid_Update(&ctx->angle.pid,
+                           ctx->angle.target_delta_deg,
+                           ctx->angle.traveled_deg,
+                           MODE_ANGLE_DT_S);
+    if ((abs_error > MODE_ANGLE_W_MIN_ERROR_DEG) &&
+        (mode_absf(control_w) < MODE_ANGLE_W_MIN_RADPS)) {
+        control_w = mode_signf(error_deg) * MODE_ANGLE_W_MIN_RADPS;
+    }
+
+    command.stop = 0u;
+    command.enable_closed_loop = 1u;
+    command.v_mps = 0.0f;
+    command.w_radps = MODE_ANGLE_HEADING_STEER_SIGN *
+                      clampf(control_w,
+                             -MODE_ANGLE_W_LIMIT_RADPS,
+                             MODE_ANGLE_W_LIMIT_RADPS);
     app_state_set_command(&command);
 }
 
@@ -786,7 +1113,7 @@ static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq
 
     uart_printf(
         "auto,sample,%lu,%s,%s,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%ld,%ld,%lu,%lu,"
-        "backend=%s,ready=%u,stable=%u,bias=%u,"
+        "backend=%s,ready=%u,stable=%u,bias=%u,bias_src=%s,"
         "yaw=%.3f,yaw_raw=%.3f,yaw_rel=%.3f,"
         "gyro_z=%.3f,gyro_z_raw=%.3f,gyro_z_bias=%.3f,"
         "target_yaw=%.3f,turn_error=%.3f,"
@@ -812,6 +1139,7 @@ static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq
         (unsigned)snapshot.feedback.imu_ready,
         (unsigned)snapshot.feedback.imu_stable,
         (unsigned)snapshot.feedback.imu_bias_committed,
+        Imu_BiasSourceName((imu != NULL) ? imu->bias_source : IMU_BIAS_SOURCE_NONE),
         snapshot.feedback.yaw_deg,
         snapshot.feedback.yaw_raw_deg,
         snapshot.feedback.yaw_rel_deg,
@@ -836,7 +1164,7 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
         uart_printf(
             "imu: backend=%s yaw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
             "gz=%.3f gzf=%.3f dgz=%.3f bias=(%.3f,%.3f,%.3f) "
-            "rdy=%u stb=%u biasok=%u n=%lu up=%lu imuf=0x%08lX "
+            "rdy=%u stb=%u biasok=%u bias_src=%s n=%lu up=%lu imuf=0x%08lX "
             "note=%s\r\n",
             Imu_BackendName(imu->cfg.backend),
             snapshot->feedback.yaw_deg,
@@ -853,6 +1181,7 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             (unsigned)snapshot->feedback.imu_ready,
             (unsigned)snapshot->feedback.imu_stable,
             (unsigned)imu->bias_committed,
+            Imu_BiasSourceName(imu->bias_source),
             (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_uptime_ms,
             (unsigned long)snapshot->feedback.imu_fault_flags,
@@ -904,7 +1233,7 @@ static void emit_bmi088_diag_line(void)
     Bmi088_GetDiag(&diag);
 
     uart_printf(
-        "bmi088,diag,backend=%s,ready=%u,stable=%u,bias_ok=%u,bias_n=%lu,"
+        "bmi088,diag,backend=%s,ready=%u,stable=%u,bias_ok=%u,bias_src=%s,bias_n=%lu,"
         "error=%s,stage=%s,result=%d,"
         "id_accel=0x%02X,id_gyro=0x%02X,exp_accel=0x%02X,exp_gyro=0x%02X,"
         "raw_acc=(%d,%d,%d),raw_gyro=(%d,%d,%d),"
@@ -916,6 +1245,7 @@ static void emit_bmi088_diag_line(void)
         (unsigned)snapshot.feedback.imu_ready,
         (unsigned)snapshot.feedback.imu_stable,
         (imu != NULL) ? (unsigned)imu->bias_committed : 0u,
+        Imu_BiasSourceName((imu != NULL) ? imu->bias_source : IMU_BIAS_SOURCE_NONE),
         (imu != NULL) ? (unsigned long)imu->gyro_bias_sample_count : 0ul,
         Bmi088_DiagErrorName(diag.error),
         Bmi088_DiagStageName(diag.stage),
@@ -967,9 +1297,10 @@ static void emit_imu_status_suffix(const app_state_snapshot_t *snapshot)
     }
 
     uart_printf(
-        " backend=%s bias=%u yaw_raw=%.2f yaw_rel=%.2f gz_raw=%.2f gz_bias=%.2f imuf=0x%08lX\r\n",
+        " backend=%s bias=%u bias_src=%s yaw_raw=%.2f yaw_rel=%.2f gz_raw=%.2f gz_bias=%.2f imuf=0x%08lX\r\n",
         (imu != NULL) ? Imu_BackendName(imu->cfg.backend) : "none",
         (unsigned)snapshot->feedback.imu_bias_committed,
+        Imu_BiasSourceName((imu != NULL) ? imu->bias_source : IMU_BIAS_SOURCE_NONE),
         snapshot->feedback.yaw_raw_deg,
         snapshot->feedback.yaw_rel_deg,
         snapshot->feedback.gyro_z_raw,
@@ -1210,44 +1541,31 @@ static uint8_t read_switch_pressed(const mode_key_desc_t *key)
     return (DL_GPIO_readPins(key->port, key->pin) == 0u) ? 1u : 0u;
 }
 
-static app_challenge_t challenge_for_key(uint8_t key_index)
+static uint8_t challenge_is_running(const app_challenge_info_t *challenge)
 {
-    switch (key_index) {
-    case 0u:
-        return APP_CHALLENGE_Q1;
-    case 1u:
-        return APP_CHALLENGE_Q2;
-    case 2u:
-        return APP_CHALLENGE_Q3;
-    case 3u:
-        return APP_CHALLENGE_Q4;
-    default:
-        return APP_CHALLENGE_NONE;
+    if (challenge == NULL) {
+        return 0u;
     }
+    return ((challenge->status == APP_CHALLENGE_STATUS_ALIGN) ||
+            (challenge->status == APP_CHALLENGE_STATUS_RUNNING)) ? 1u : 0u;
 }
 
-static void handle_key_press(test_task_ctx_t *ctx, uint8_t key_index)
+static void start_q2_from_key(test_task_ctx_t *ctx, uint8_t key_index)
 {
     app_challenge_info_t challenge;
-    app_challenge_t key_challenge;
-
-    (void)ctx;
 
     app_state_get_challenge(&challenge);
-    key_challenge = challenge_for_key(key_index);
-    if (key_challenge == APP_CHALLENGE_NONE) {
-        return;
-    }
-
-    if ((challenge.status == APP_CHALLENGE_STATUS_ALIGN) ||
-        (challenge.status == APP_CHALLENGE_STATUS_RUNNING)) {
+    if (challenge_is_running(&challenge) != 0u) {
         uart_printf("%s busy=%s\r\n",
                     k_mode_keys[key_index].name,
                     app_challenge_name(challenge.active));
         return;
     }
 
-    select_challenge(key_challenge);
+    if (ctx != NULL) {
+        ctx->angle.active = 0u;
+    }
+    select_challenge(APP_CHALLENGE_Q2);
     if (start_selected_challenge()) {
         app_state_get_challenge(&challenge);
         uart_printf("%s run=%s\r\n",
@@ -1261,9 +1579,73 @@ static void handle_key_press(test_task_ctx_t *ctx, uint8_t key_index)
     }
 }
 
-static void poll_keys(test_task_ctx_t *ctx)
+static void handle_key_single(test_task_ctx_t *ctx, uint8_t key_index)
+{
+    switch (key_index) {
+    case 0u:
+        angle_test_start_single(ctx, 180.0f, "key1_cw180");
+        break;
+    case 1u:
+        angle_test_start_single(ctx, 360.0f, "key2_cw360");
+        break;
+    case 2u:
+        angle_test_return_home(ctx);
+        break;
+    case 3u:
+        start_q2_from_key(ctx, key_index);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_key_double(test_task_ctx_t *ctx, uint8_t key_index)
+{
+    switch (key_index) {
+    case 0u:
+        angle_test_start_single(ctx, -180.0f, "key1_ccw180");
+        break;
+    case 1u:
+        angle_test_start_single(ctx, -360.0f, "key2_ccw360");
+        break;
+    case 2u:
+        angle_test_return_home(ctx);
+        break;
+    case 3u:
+        start_q2_from_key(ctx, key_index);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_key_long(test_task_ctx_t *ctx, uint8_t key_index)
+{
+    switch (key_index) {
+    case 0u:
+        angle_test_start_pair(ctx, 180.0f, -180.0f, "key1_cw180_ccw180");
+        break;
+    case 1u:
+        angle_test_start_pair(ctx, 360.0f, -360.0f, "key2_cw360_ccw360");
+        break;
+    case 2u:
+        angle_test_record_home(ctx);
+        break;
+    case 3u:
+        start_q2_from_key(ctx, key_index);
+        break;
+    default:
+        break;
+    }
+}
+
+static void poll_keys(test_task_ctx_t *ctx, uint32_t now_ms)
 {
     uint8_t i;
+
+    if (ctx == NULL) {
+        return;
+    }
 
     for (i = 0u; i < MODE_KEY_COUNT; ++i) {
         uint8_t pressed = read_switch_pressed(&k_mode_keys[i]);
@@ -1282,12 +1664,38 @@ static void poll_keys(test_task_ctx_t *ctx)
             (state->stable_pressed != state->raw_pressed)) {
             state->stable_pressed = state->raw_pressed;
             if (state->stable_pressed != 0u) {
-                handle_key_press(ctx, i);
+                state->pressed_ms = now_ms;
+                state->long_handled = 0u;
+            } else {
+                if (state->long_handled == 0u) {
+                    state->released_ms = now_ms;
+                    if (state->click_count < 2u) {
+                        ++state->click_count;
+                    }
+                    if (state->click_count >= 2u) {
+                        state->click_count = 0u;
+                        handle_key_double(ctx, i);
+                    }
+                }
             }
+        }
+
+        if ((state->stable_pressed != 0u) &&
+            (state->long_handled == 0u) &&
+            ((now_ms - state->pressed_ms) >= MODE_KEY_LONG_PRESS_MS)) {
+            state->long_handled = 1u;
+            state->click_count = 0u;
+            handle_key_long(ctx, i);
+        }
+
+        if ((state->stable_pressed == 0u) &&
+            (state->click_count == 1u) &&
+            ((now_ms - state->released_ms) >= MODE_KEY_DOUBLE_CLICK_MS)) {
+            state->click_count = 0u;
+            handle_key_single(ctx, i);
         }
     }
 }
-
 static void print_line_config(void)
 {
     uart_printf("linecfg 0:%s 1:%s 2:%s 3:%s 4:%s 5:%s 6:%s\r\n",
@@ -2039,13 +2447,15 @@ void test_task(void *arg)
     print_help();
 
     for (;;) {
-        poll_keys(&ctx);
+        now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+
+        poll_keys(&ctx, now_ms);
         poll_uart(&ctx);
         poll_bt_uart(&ctx);
         emit_event_if_changed(&ctx);
 
-        now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         service_imu_bias_refine(now_ms);
+        service_angle_test(&ctx, now_ms);
         {
             uint32_t period = MODE_REPORT_PERIOD_MS;
 

@@ -7,6 +7,7 @@
 #include "task.h"
 
 #include "app_state.h"
+#include "imu_drv.h"
 #include "oled_hardware_i2c.h"
 
 #define OLED_TASK_PERIOD_MS 100U
@@ -39,6 +40,9 @@ static const char *display_task_name(const app_state_snapshot_t *snapshot)
 {
     if (snapshot == NULL) {
         return "NONE";
+    }
+    if (snapshot->mode == APP_MODE_ANGLE_TEST) {
+        return "ANGLE";
     }
     if (snapshot->challenge.active != APP_CHALLENGE_NONE) {
         return app_challenge_name(snapshot->challenge.active);
@@ -81,6 +85,15 @@ static const char *display_imu_status(const chassis_feedback_t *feedback)
     if ((feedback->imu_ready != 0u) &&
         (feedback->imu_stable != 0u) &&
         (feedback->imu_bias_committed != 0u)) {
+        if (feedback->imu_bias_source == (uint8_t)IMU_BIAS_SOURCE_FALLBACK) {
+            return "FALL";
+        }
+        if (feedback->imu_bias_source == (uint8_t)IMU_BIAS_SOURCE_MANUAL) {
+            return "MAN";
+        }
+        if (feedback->imu_bias_source == (uint8_t)IMU_BIAS_SOURCE_AUTO) {
+            return "AUTO";
+        }
         return "OK";
     }
     if ((feedback->imu_fault_flags & APP_IMU_FAULT_BIAS_PENDING) != 0u) {

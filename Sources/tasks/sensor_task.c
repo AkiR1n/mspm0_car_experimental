@@ -23,7 +23,11 @@
 #define SENSOR_TASK_GYRO_Z_FILTER_ALPHA  0.30f
 #define SENSOR_TASK_GYRO_Z_SPIKE_DPS     150.0f
 #define SENSOR_TASK_BMI088_GYRO_Z_SIGN   (-1.0f)
-#define SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE 0.0f
+#define SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE 66.35f
+#define SENSOR_TASK_BMI088_GYRO_Z_BIAS_FALLBACK (-0.0550f)
+#define SENSOR_TASK_BMI088_GYRO_Z_NOMINAL_BIAS_FALLBACK (-0.0558f)
+#define SENSOR_TASK_BMI088_STARTUP_BIAS_STD_LIMIT_DPS 0.25f
+#define SENSOR_TASK_BMI088_STARTUP_BIAS_ABS_LIMIT_DPS 2.0f
 #define SENSOR_TASK_YAW_ESTIMATOR_ENABLE 1U
 #define SENSOR_TASK_QUAT_EKF_ENABLE      1U
 #define SENSOR_TASK_QUAT_EKF_YAWRATE_ENABLE 1U
@@ -67,6 +71,11 @@ static const imu_cfg_t k_main_imu_cfg = {
     .gyro_bias_track_threshold_dps = 0.30f,
     .gyro_bias_track_hold_ms = 1000u,
     .gyro_bias_track_alpha = 0.005f,
+    .gyro_bias_startup_std_limit_dps = SENSOR_TASK_BMI088_STARTUP_BIAS_STD_LIMIT_DPS,
+    .gyro_bias_startup_abs_limit_dps = SENSOR_TASK_BMI088_STARTUP_BIAS_ABS_LIMIT_DPS,
+    .use_gyro_z_bias_fallback = 1u,
+    .gyro_z_bias_fallback = SENSOR_TASK_BMI088_GYRO_Z_BIAS_FALLBACK,
+    .gyro_z_nominal_bias_fallback = SENSOR_TASK_BMI088_GYRO_Z_NOMINAL_BIAS_FALLBACK,
     .accel_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
     .accel_axis_sign = { 1, 1, 1 },
     .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
@@ -406,7 +415,10 @@ void sensor_task(void *arg)
                                                       -SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS,
                                                       SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS);
 
-                    Imu_ApplyGyroZBiasRefinement(imu, bias_step, nominal_step);
+                    Imu_ApplyGyroZBiasRefinementWithSource(imu,
+                                                            bias_step,
+                                                            nominal_step,
+                                                            IMU_BIAS_SOURCE_AUTO);
                     yaw_estimator.bias_z_dps = imu->gyro_z_bias;
 #endif
                 }
@@ -445,6 +457,7 @@ void sensor_task(void *arg)
         feedback.imu_ready = imu->ready;
         feedback.imu_stable = imu->stable;
         feedback.imu_bias_committed = imu->bias_committed;
+        feedback.imu_bias_source = (uint8_t)imu->bias_source;
         feedback.imu_fault_flags = sensor_task_get_imu_faults(imu,
                                                               gyro_z_delta,
                                                               imu_dt_invalid);

@@ -15,6 +15,14 @@ typedef enum {
     IMU_AXIS_Z = 2,
 } imu_axis_t;
 
+typedef enum {
+    IMU_BIAS_SOURCE_NONE = 0,
+    IMU_BIAS_SOURCE_STARTUP = 1,
+    IMU_BIAS_SOURCE_MANUAL = 2,
+    IMU_BIAS_SOURCE_FALLBACK = 3,
+    IMU_BIAS_SOURCE_AUTO = 4,
+} imu_bias_source_t;
+
 typedef struct {
     imu_backend_t backend;
     uint8_t auto_calibration;
@@ -30,6 +38,11 @@ typedef struct {
     float gyro_bias_track_threshold_dps;
     uint16_t gyro_bias_track_hold_ms;
     float gyro_bias_track_alpha;
+    float gyro_bias_startup_std_limit_dps;
+    float gyro_bias_startup_abs_limit_dps;
+    uint8_t use_gyro_z_bias_fallback;
+    float gyro_z_bias_fallback;
+    float gyro_z_nominal_bias_fallback;
     /* body axis i = sensor axis map[i] * sign[i]; sign values are normalized to +/-1. */
     uint8_t accel_axis_map[3];
     int8_t accel_axis_sign[3];
@@ -56,6 +69,7 @@ typedef struct {
     uint32_t stable_hold_accum_ms;
     uint8_t bias_committed;
     uint8_t yaw_zeroed;
+    imu_bias_source_t bias_source;
     uint32_t gyro_bias_sample_count;
     uint32_t gyro_bias_elapsed_ms;
     uint32_t gyro_bias_track_still_ms;
@@ -74,6 +88,8 @@ typedef struct {
     float gyro_z_nominal;
     float gyro_z_nominal_bias;
     float gyro_z_nominal_bias_accum;
+    float gyro_z_bias_accum_sq;
+    float gyro_bias_accum_max_abs;
     float gyro_x_bias_accum;
     float gyro_y_bias_accum;
     float gyro_z_bias_accum;
@@ -90,6 +106,11 @@ void Imu_SetGyroSensOverride(imu_t *imu, float sens);
 void Imu_ApplyGyroZBiasRefinement(imu_t *imu,
                                    float gyro_z_residual_dps,
                                    float gyro_z_nominal_residual_dps);
+void Imu_ApplyGyroZBiasRefinementWithSource(imu_t *imu,
+                                             float gyro_z_residual_dps,
+                                             float gyro_z_nominal_residual_dps,
+                                             imu_bias_source_t source);
 const char *Imu_BackendName(imu_backend_t backend);
+const char *Imu_BiasSourceName(imu_bias_source_t source);
 
 #endif

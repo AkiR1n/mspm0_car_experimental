@@ -23,6 +23,7 @@ typedef struct {
     uint8_t  imu_ready;
     uint8_t  imu_stable;
     uint8_t  imu_bias_committed;
+    uint8_t  imu_bias_source;
     uint32_t imu_fault_flags;
     float    yaw_deg;
     float    yaw_est_deg;
@@ -79,6 +80,7 @@ typedef enum {
     APP_MODE_MAIN = 4,
     APP_MODE_STRAIGHT_TEST = 5,
     APP_MODE_LINE_TEST = 6,
+    APP_MODE_ANGLE_TEST = 7,
 } app_mode_t;
 
 typedef enum {

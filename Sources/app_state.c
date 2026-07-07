@@ -209,6 +209,8 @@ void app_state_get_snapshot(app_state_snapshot_t *snapshot)
 const char *app_mode_name(app_mode_t mode)
 {
     switch (mode) {
+    case APP_MODE_ANGLE_TEST:
+        return "ANGLE";
     case APP_MODE_LINE_TEST:
         return "LINE";
     case APP_MODE_STRAIGHT_TEST:
