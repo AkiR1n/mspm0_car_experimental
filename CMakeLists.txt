@@ -50,6 +50,9 @@ set(BMI08X_SOURCES
     ./third_party/bmi08x/bmi08g.c
     ./third_party/bmi08x/bmi08xa.c
 )
+set(IQMATH_MATHACL_LIB
+    ${MSPM0_SDK_PATH}/source/ti/iqmath/lib/gcc/m0p/mathacl/mspm0g1x0x_g3x0x/iqmath.a
+)
 file(GLOB FREERTOS_C_SOURCES "./FreeRTOS/*.c")
 file(GLOB FREERTOS_MEMMANG_C_SOURCES "./FreeRTOS/portable/MemMang/heap_4.c")
 file(GLOB_RECURSE FREERTOS_PORTABLE_C_SOURCES "./FreeRTOS/portable/GCC/ARM_CM0/*.c")
@@ -71,6 +74,11 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     ${OLED_SOURCES}
     ${BMI08X_SOURCES}
 )
+
+if (EXISTS ${IQMATH_MATHACL_LIB})
+    target_compile_definitions(${CMAKE_PROJECT_NAME}.elf PRIVATE YAW_MATHACL_USE_IQMATH=1)
+    target_link_libraries(${CMAKE_PROJECT_NAME}.elf PRIVATE ${IQMATH_MATHACL_LIB})
+endif()
 
 # 库顺序很重要：libm 提供 atan2f/asinf；libnosys 提供 _sbrk/_close 等 syscall stub。
 # 用 --start-group 容忍循环依赖。

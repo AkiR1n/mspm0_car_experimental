@@ -12,6 +12,7 @@
 #include "line_sensor.h"
 #include "uart_printf.h"
 #include "yaw_estimator.h"
+#include "yaw_mathacl.h"
 
 #define SENSOR_TASK_PERIOD_MS  10U
 #define SENSOR_TASK_ENABLE_IMU 1U
@@ -128,22 +129,7 @@ static float sensor_task_stddev_from_sums(float sum, float sum_sq, uint32_t coun
         variance = 0.0f;
     }
 
-    /* Newton step around the small values seen in static gyro windows. */
-    if (variance <= 0.0f) {
-        return 0.0f;
-    }
-    {
-        float estimate = variance;
-        uint8_t i;
-
-        if (estimate < 0.0001f) {
-            estimate = 0.01f;
-        }
-        for (i = 0u; i < 4u; ++i) {
-            estimate = 0.5f * (estimate + (variance / estimate));
-        }
-        return estimate;
-    }
+    return YawMathAcl_SqrtfNonNegative(variance);
 }
 
 static uint32_t sensor_task_get_imu_faults(const imu_t *imu,
@@ -213,6 +199,7 @@ void sensor_task(void *arg)
 
     next = xTaskGetTickCount();
     memset(&yaw_estimator, 0, sizeof(yaw_estimator));
+    YawMathAcl_Init();
 
     for (;;) {
         chassis_feedback_t feedback;
@@ -240,8 +227,9 @@ void sensor_task(void *arg)
                     imu_initialized = 1u;
                     last_imu_us = mspm0_now_us();
                     retry_count = 0u;
-                    uart_printf("sensor: imu init ok backend=%s\r\n",
-                                Imu_BackendName(imu->cfg.backend));
+                    uart_printf("sensor: imu init ok backend=%s mathacl=%u\r\n",
+                                Imu_BackendName(imu->cfg.backend),
+                                YawMathAcl_IsHardwarePathEnabled());
                 } else {
                     ++retry_count;
                     uart_printf("sensor: imu init failed, retry=%u\r\n",
