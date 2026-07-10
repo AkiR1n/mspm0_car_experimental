@@ -1155,6 +1155,17 @@ static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq
         (unsigned long)snapshot.feedback.imu_fault_flags);
 }
 
+static const char *imu_yaw_source_name(uint8_t yaw_source)
+{
+    if (yaw_source == 2u) {
+        return "xio_fusion";
+    }
+    if (yaw_source == 1u) {
+        return "legacy_quat";
+    }
+    return "backend";
+}
+
 static void emit_imu_only(const app_state_snapshot_t *snapshot)
 {
     imu_t *imu = chassis_system_get_imu();
@@ -1162,14 +1173,17 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
 
     if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
         uart_printf(
-            "imu: backend=%s yaw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
+            "imu: backend=%s alg=%s yaw=%.3f yuw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
             "gz=%.3f gzf=%.3f dgz=%.3f bias=(%.3f,%.3f,%.3f) "
             "rdy=%u stb=%u biasok=%u bias_src=%s n=%lu up=%lu "
             "seq=%lu dt=%lu age=%lu drdy=%lu lost=%lu dto=%lu rerr=%lu ov=%lu "
             "temp=%.2f tv=%u terr=%lu gzc=%d imuf=0x%08lX "
+            "fusion=(s%u,ar%u,xr%u,ai%u,ae%.2f) "
             "note=%s\r\n",
             Imu_BackendName(imu->cfg.backend),
+            imu_yaw_source_name(snapshot->feedback.yaw_source),
             snapshot->feedback.yaw_deg,
+            snapshot->feedback.yaw_unwrapped_deg,
             snapshot->feedback.yaw_est_deg,
             snapshot->feedback.yaw_confidence,
             snapshot->feedback.yaw_bias_est_dps,
@@ -1199,9 +1213,17 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             (unsigned long)imu->temperature_read_error_count,
             (int)imu->gyro_raw_counts[2],
             (unsigned long)snapshot->feedback.imu_fault_flags,
-            (snapshot->feedback.yaw_source == 1u) ?
-                "quat_projected_yawrate_no_abs_yaw" :
-                ((imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw"));
+            (unsigned)snapshot->feedback.fusion_startup,
+            (unsigned)snapshot->feedback.fusion_angular_rate_recovery,
+            (unsigned)snapshot->feedback.fusion_acceleration_recovery,
+            (unsigned)snapshot->feedback.fusion_accelerometer_ignored,
+            snapshot->feedback.fusion_acceleration_error_deg,
+            (snapshot->feedback.yaw_source == 2u) ?
+                "xio_6axis_no_absolute_yaw" :
+                ((snapshot->feedback.yaw_source == 1u) ?
+                    "quat_projected_yawrate_no_abs_yaw" :
+                    ((imu->cfg.integrate_gyro_yaw != 0u) ?
+                        "gyro_integral_yaw_drift" : "no_dmp_yaw")));
         return;
     }
 

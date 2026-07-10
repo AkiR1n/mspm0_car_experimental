@@ -17,6 +17,7 @@
 #define APP_IMU_FAULT_DRDY_TIMEOUT    (1u << 10)
 #define APP_IMU_FAULT_READ_ERROR      (1u << 11)
 #define APP_IMU_FAULT_ACQ_OVERRUN     (1u << 12)
+#define APP_IMU_FAULT_ATTITUDE_RECOVERY (1u << 13)
 
 typedef struct {
     float    dt_s;
@@ -47,12 +48,18 @@ typedef struct {
     float    yaw_confidence;
     float    yaw_raw_deg;
     float    yaw_rel_deg;
+    float    yaw_unwrapped_deg;
     float    gyro_z;
     float    gyro_z_filt;
     float    gyro_z_delta;
     float    yaw_bias_est_dps;
     uint8_t  yaw_stationary;
     uint8_t  yaw_source;
+    uint8_t  fusion_startup;
+    uint8_t  fusion_angular_rate_recovery;
+    uint8_t  fusion_acceleration_recovery;
+    uint8_t  fusion_accelerometer_ignored;
+    float    fusion_acceleration_error_deg;
     float    gyro_z_raw;
     float    gyro_z_bias;
     float    pitch_deg;
