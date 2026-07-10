@@ -59,7 +59,7 @@ The onboard flash shares SPI1. Keep `FLASH_CS` on PB6 high when BMI088 is active
 - [x] Main BMI088 path uses real `dt_us`.
 - [x] SPI_BMI088 runs at 4 MHz.
 - [x] RAM-only static `imubias,<sec>` Z gyro bias refinement.
-- [ ] INT3 data-ready timestamping.
+- [x] INT3 data-ready timestamping implemented on the experiment branches; hardware validation pending.
 - [ ] Bosch data synchronization mode.
 - [ ] Static-only online bias tracking.
 
