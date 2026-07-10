@@ -147,7 +147,7 @@ GPIO5.associatedPins[3].internalResistor = "PULL_UP";
 GPIO5.associatedPins[3].pin.$assign      = "PA17";
 
 GPIO6.$name                          = "GPIO_BMI088";
-GPIO6.associatedPins.create(3);
+GPIO6.associatedPins.create(4);
 GPIO6.associatedPins[0].$name        = "BMI088_ACC_CS";
 GPIO6.associatedPins[0].initialValue = "SET";
 GPIO6.associatedPins[0].pin.$assign  = "PB10";
@@ -157,6 +157,12 @@ GPIO6.associatedPins[1].pin.$assign  = "PB13";
 GPIO6.associatedPins[2].$name        = "FLASH_CS";
 GPIO6.associatedPins[2].initialValue = "SET";
 GPIO6.associatedPins[2].pin.$assign  = "PB6";
+GPIO6.associatedPins[3].$name             = "BMI088_GYRO_DRDY";
+GPIO6.associatedPins[3].direction         = "INPUT";
+GPIO6.associatedPins[3].interruptEn       = true;
+GPIO6.associatedPins[3].interruptPriority = "1";
+GPIO6.associatedPins[3].polarity          = "RISE";
+GPIO6.associatedPins[3].pin.$assign       = "PB26";
 
 I2C1.$name                             = "I2C_MPU6050";
 I2C1.basicEnableController             = true;

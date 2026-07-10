@@ -8,9 +8,11 @@ typedef struct {
     int16_t gyro_raw[3];
     float accel_mps2[3];
     float gyro_dps[3];
+    float temperature_c;
     uint8_t accel_chip_id;
     uint8_t gyro_chip_id;
     uint8_t ready;
+    uint8_t temperature_valid;
 } bmi088_sample_t;
 
 typedef enum {
@@ -22,6 +24,7 @@ typedef enum {
     BMI088_DIAG_READ_FAILED,
     BMI088_DIAG_NOT_READY,
     BMI088_DIAG_NULL_ARG,
+    BMI088_DIAG_TEMPERATURE_READ_FAILED,
 } bmi088_diag_error_t;
 
 typedef enum {
@@ -35,8 +38,10 @@ typedef enum {
     BMI088_DIAG_STAGE_ACCEL_CONFIG,
     BMI088_DIAG_STAGE_GYRO_POWER,
     BMI088_DIAG_STAGE_GYRO_CONFIG,
+    BMI088_DIAG_STAGE_GYRO_INTERRUPT,
     BMI088_DIAG_STAGE_READ_ACCEL,
     BMI088_DIAG_STAGE_READ_GYRO,
+    BMI088_DIAG_STAGE_READ_TEMPERATURE,
 } bmi088_diag_stage_t;
 
 typedef struct {
@@ -53,6 +58,7 @@ typedef struct {
 
 int Bmi088_Init(void);
 int Bmi088_ReadRaw(bmi088_sample_t *sample);
+int Bmi088_ReadTemperature(float *temperature_c);
 uint8_t Bmi088_IsReady(void);
 void Bmi088_GetDiag(bmi088_diag_t *diag);
 const char *Bmi088_DiagErrorName(bmi088_diag_error_t error);

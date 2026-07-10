@@ -64,7 +64,21 @@ typedef struct {
     float   accel_x;
     float   accel_y;
     float   accel_z;
+    int16_t accel_raw_counts[3];
+    int16_t gyro_raw_counts[3];
+    float   temperature_c;
+    uint8_t temperature_valid;
+    int32_t temperature_last_status;
+    uint32_t temperature_read_error_count;
+    uint32_t sample_timestamp_us;
+    uint32_t sample_sequence;
+    uint32_t sample_dt_us;
+    uint32_t sample_read_count;
+    uint32_t sample_read_error_count;
+    int32_t sample_last_status;
+    uint8_t sample_valid;
     uint32_t uptime_ms;
+    uint32_t uptime_us_remainder;
     uint32_t stable_ms;
     uint32_t stable_hold_accum_ms;
     uint8_t bias_committed;
@@ -101,6 +115,11 @@ extern const imu_cfg_t IMU_CONFIG_DEFAULT;
 int Imu_Init(imu_t *imu, const imu_cfg_t *cfg);
 void Imu_Refresh(imu_t *imu, uint32_t dt_ms);
 void Imu_RefreshUs(imu_t *imu, uint32_t dt_us);
+int Imu_RefreshUsAt(imu_t *imu,
+                    uint32_t dt_us,
+                    uint32_t timestamp_us,
+                    uint32_t sequence);
+int Imu_UpdateTemperature(imu_t *imu);
 void Imu_SetGyroZSign(imu_t *imu, float sign);
 void Imu_SetGyroSensOverride(imu_t *imu, float sens);
 void Imu_ApplyGyroZBiasRefinement(imu_t *imu,

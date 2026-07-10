@@ -239,9 +239,10 @@ bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 #define GPIO_ENCODER_PORT                                                (GPIOB)
 
 /* Defines for PIN_A1: GPIOB.11 with pinCMx 28 on package pin 63 */
-// pins affected by this interrupt request:["PIN_A1","PIN_A2","PIN_B1","PIN_B2"]
-#define GPIO_ENCODER_INT_IRQN                                   (GPIOB_INT_IRQn)
-#define GPIO_ENCODER_INT_IIDX                   (DL_INTERRUPT_GROUP1_IIDX_GPIOB)
+// groups represented: ["GPIO_BMI088","GPIO_ENCODER"]
+// pins affected: ["BMI088_GYRO_DRDY","PIN_A1","PIN_A2","PIN_B1","PIN_B2"]
+#define GPIO_MULTIPLE_GPIOB_INT_IRQN                            (GPIOB_INT_IRQn)
+#define GPIO_MULTIPLE_GPIOB_INT_IIDX            (DL_INTERRUPT_GROUP1_IIDX_GPIOB)
 #define GPIO_ENCODER_PIN_A1_IIDX                            (DL_GPIO_IIDX_DIO11)
 #define GPIO_ENCODER_PIN_A1_PIN                                 (DL_GPIO_PIN_11)
 #define GPIO_ENCODER_PIN_A1_IOMUX                                (IOMUX_PINCM28)
@@ -325,6 +326,10 @@ bool SYSCFG_DL_SYSCTL_SYSPLL_init(void);
 /* Defines for FLASH_CS: GPIOB.6 with pinCMx 23 on package pin 58 */
 #define GPIO_BMI088_FLASH_CS_PIN                                 (DL_GPIO_PIN_6)
 #define GPIO_BMI088_FLASH_CS_IOMUX                               (IOMUX_PINCM23)
+/* Defines for BMI088_GYRO_DRDY: GPIOB.26 with pinCMx 57 on package pin 28 */
+#define GPIO_BMI088_BMI088_GYRO_DRDY_IIDX                   (DL_GPIO_IIDX_DIO26)
+#define GPIO_BMI088_BMI088_GYRO_DRDY_PIN                        (DL_GPIO_PIN_26)
+#define GPIO_BMI088_BMI088_GYRO_DRDY_IOMUX                       (IOMUX_PINCM57)
 
 
 /* clang-format on */

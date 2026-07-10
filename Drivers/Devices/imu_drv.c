@@ -232,6 +232,8 @@ static void Imu_UpdateBmi088StableState(imu_t *imu,
 
 static void Imu_ResetData(imu_t *imu)
 {
+    uint8_t axis;
+
     imu->ready = 0u;
     imu->stable = 0u;
     imu->yaw_deg = 0.0f;
@@ -246,7 +248,23 @@ static void Imu_ResetData(imu_t *imu)
     imu->accel_x = 0.0f;
     imu->accel_y = 0.0f;
     imu->accel_z = 0.0f;
+    for (axis = 0u; axis < IMU_AXIS_COUNT; ++axis) {
+        imu->accel_raw_counts[axis] = 0;
+        imu->gyro_raw_counts[axis] = 0;
+    }
+    imu->temperature_c = 0.0f;
+    imu->temperature_valid = 0u;
+    imu->temperature_last_status = 0;
+    imu->temperature_read_error_count = 0u;
+    imu->sample_timestamp_us = 0u;
+    imu->sample_sequence = 0u;
+    imu->sample_dt_us = 0u;
+    imu->sample_read_count = 0u;
+    imu->sample_read_error_count = 0u;
+    imu->sample_last_status = 0;
+    imu->sample_valid = 0u;
     imu->uptime_ms = 0u;
+    imu->uptime_us_remainder = 0u;
     imu->stable_ms = 0u;
     imu->stable_hold_accum_ms = 0u;
     imu->bias_committed = 1u;
@@ -386,7 +404,10 @@ static void Imu_RefreshWitUart(imu_t *imu, uint32_t dt_ms)
     }
 }
 
-static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
+static int Imu_RefreshBmi088Us(imu_t *imu,
+                               uint32_t dt_us,
+                               uint32_t timestamp_us,
+                               uint32_t sequence)
 {
     bmi088_sample_t sample;
     float accel_body[IMU_AXIS_COUNT];
@@ -394,19 +415,38 @@ static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
     float gyro_body_scaled[IMU_AXIS_COUNT];
     float gyro_corrected[IMU_AXIS_COUNT];
     float gyro_z_nominal_corrected;
+    uint32_t accumulated_us;
     uint32_t dt_ms;
     int rslt;
 
-    dt_ms = dt_us / 1000u;
-    if ((dt_ms == 0u) && (dt_us != 0u)) {
-        dt_ms = 1u;
-    }
+    accumulated_us = dt_us + imu->uptime_us_remainder;
+    dt_ms = accumulated_us / 1000u;
+    imu->uptime_us_remainder = accumulated_us % 1000u;
     imu->uptime_ms += dt_ms;
 
     rslt = Bmi088_ReadRaw(&sample);
+    imu->sample_last_status = rslt;
     if (rslt != 0) {
+        imu->sample_valid = 0u;
+        ++imu->sample_read_error_count;
         imu->ready = 0u;
-        return;
+        return rslt;
+    }
+
+    imu->sample_timestamp_us = timestamp_us;
+    imu->sample_sequence = sequence;
+    imu->sample_dt_us = dt_us;
+    imu->sample_valid = 1u;
+    ++imu->sample_read_count;
+    imu->accel_raw_counts[0] = sample.accel_raw[0];
+    imu->accel_raw_counts[1] = sample.accel_raw[1];
+    imu->accel_raw_counts[2] = sample.accel_raw[2];
+    imu->gyro_raw_counts[0] = sample.gyro_raw[0];
+    imu->gyro_raw_counts[1] = sample.gyro_raw[1];
+    imu->gyro_raw_counts[2] = sample.gyro_raw[2];
+    if (sample.temperature_valid != 0u) {
+        imu->temperature_c = sample.temperature_c;
+        imu->temperature_valid = 1u;
     }
 
     Imu_MapVector(sample.accel_mps2,
@@ -449,7 +489,7 @@ static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
         imu->gyro_z = 0.0f;
 
         if (imu->uptime_ms < imu->cfg.warmup_ms) {
-            return;
+            return 0;
         }
 
         imu->gyro_x_bias_accum += gyro_body_scaled[0];
@@ -502,7 +542,7 @@ static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
                 Imu_ResetBmi088BiasAccum(imu);
             }
         }
-        return;
+        return 0;
     }
 
     gyro_corrected[0] = gyro_body_scaled[0] - imu->gyro_x_bias;
@@ -572,6 +612,7 @@ static void Imu_RefreshBmi088Us(imu_t *imu, uint32_t dt_us)
         imu->yaw_rel_deg = imu->yaw_deg;
         imu->yaw_deg_raw = imu->yaw_deg;
     }
+    return 0;
 }
 
 void Imu_Refresh(imu_t *imu, uint32_t dt_ms)
@@ -582,7 +623,10 @@ void Imu_Refresh(imu_t *imu, uint32_t dt_ms)
 
     switch (imu->cfg.backend) {
     case IMU_BACKEND_BMI088:
-        Imu_RefreshBmi088Us(imu, dt_ms * 1000u);
+        (void)Imu_RefreshBmi088Us(imu,
+                                  dt_ms * 1000u,
+                                  0u,
+                                  imu->sample_sequence + 1u);
         break;
     case IMU_BACKEND_WIT_UART:
     default:
@@ -601,7 +645,10 @@ void Imu_RefreshUs(imu_t *imu, uint32_t dt_us)
 
     switch (imu->cfg.backend) {
     case IMU_BACKEND_BMI088:
-        Imu_RefreshBmi088Us(imu, dt_us);
+        (void)Imu_RefreshBmi088Us(imu,
+                                  dt_us,
+                                  0u,
+                                  imu->sample_sequence + 1u);
         break;
     case IMU_BACKEND_WIT_UART:
     default:
@@ -612,6 +659,52 @@ void Imu_RefreshUs(imu_t *imu, uint32_t dt_us)
         Imu_RefreshWitUart(imu, dt_ms);
         break;
     }
+}
+
+int Imu_RefreshUsAt(imu_t *imu,
+                    uint32_t dt_us,
+                    uint32_t timestamp_us,
+                    uint32_t sequence)
+{
+    uint32_t dt_ms;
+
+    if (imu == NULL) {
+        return -1;
+    }
+
+    switch (imu->cfg.backend) {
+    case IMU_BACKEND_BMI088:
+        return Imu_RefreshBmi088Us(imu, dt_us, timestamp_us, sequence);
+    case IMU_BACKEND_WIT_UART:
+    default:
+        dt_ms = dt_us / 1000u;
+        if ((dt_ms == 0u) && (dt_us != 0u)) {
+            dt_ms = 1u;
+        }
+        Imu_RefreshWitUart(imu, dt_ms);
+        return 0;
+    }
+}
+
+int Imu_UpdateTemperature(imu_t *imu)
+{
+    float temperature_c;
+    int status;
+
+    if ((imu == NULL) || (imu->cfg.backend != IMU_BACKEND_BMI088)) {
+        return -1;
+    }
+
+    status = Bmi088_ReadTemperature(&temperature_c);
+    imu->temperature_last_status = status;
+    if (status != 0) {
+        ++imu->temperature_read_error_count;
+        return status;
+    }
+
+    imu->temperature_c = temperature_c;
+    imu->temperature_valid = 1u;
+    return 0;
 }
 
 void Imu_SetGyroZSign(imu_t *imu, float sign)
