@@ -6,6 +6,7 @@
 #include "task.h"
 
 #include "app_state.h"
+#include "bmi088_drdy.h"
 #include "chassis_system.h"
 #include "clock.h"
 #include "imu_drv.h"
@@ -18,9 +19,13 @@
 #define SENSOR_TASK_PERIOD_MS  10U
 #define SENSOR_TASK_ENABLE_IMU 1U
 #define SENSOR_TASK_GYRO_Z_ABS_MAX_DPS 450.0f
-#define SENSOR_TASK_BMI088_DEFAULT_DT_US (SENSOR_TASK_PERIOD_MS * 1000U)
+#define SENSOR_TASK_BMI088_DEFAULT_DT_US 2500U
 #define SENSOR_TASK_BMI088_MAX_DT_US     50000U
-#define SENSOR_TASK_GYRO_Z_FILTER_ALPHA  0.30f
+#define SENSOR_TASK_BMI088_WAIT_TIMEOUT_MS 10U
+#define SENSOR_TASK_BMI088_STALE_US      7500U
+#define SENSOR_TASK_BMI088_TEMPERATURE_PERIOD_US 1000000U
+#define SENSOR_TASK_PUBLISH_PERIOD_US    (SENSOR_TASK_PERIOD_MS * 1000U)
+#define SENSOR_TASK_GYRO_Z_FILTER_TAU_US 23333.0f
 #define SENSOR_TASK_GYRO_Z_SPIKE_DPS     150.0f
 #define SENSOR_TASK_BMI088_GYRO_Z_SIGN   (-1.0f)
 #define SENSOR_TASK_BMI088_GYRO_SENS_OVERRIDE 66.35f
@@ -35,11 +40,26 @@
 #define SENSOR_TASK_STILL_SPEED_MAX_MPS  0.015f
 #define SENSOR_TASK_STILL_GYRO_MAX_DPS   0.25f
 #define SENSOR_TASK_STILL_GYRO_STD_MAX_DPS 0.12f
-#define SENSOR_TASK_STILL_HOLD_MS        1200U
+#define SENSOR_TASK_STILL_HOLD_US        1200000U
 #define SENSOR_TASK_AUTO_BIAS_ALPHA      0.002f
 #define SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS 0.0005f
 #define SENSOR_TASK_ACCEL_NORM_MIN_SQ    (8.30f * 8.30f)
 #define SENSOR_TASK_ACCEL_NORM_MAX_SQ    (11.30f * 11.30f)
+
+typedef struct {
+    uint32_t drdy_count;
+    uint32_t lost_sample_count;
+    uint32_t drdy_timeout_count;
+    uint32_t acq_overrun_count;
+    uint32_t last_sequence;
+    uint32_t last_timestamp_us;
+    uint32_t last_temperature_us;
+    uint8_t window_sequence_gap;
+    uint8_t window_drdy_timeout;
+    uint8_t window_read_error;
+    uint8_t window_acq_overrun;
+    uint8_t window_dt_invalid;
+} sensor_imu_acq_t;
 
 static const yaw_estimator_cfg_t k_yaw_estimator_cfg = {
     .process_yaw_var = 0.0005f,
@@ -102,6 +122,13 @@ static float clampf_local(float value, float min_value, float max_value)
 }
 #endif
 
+static float sensor_task_gyro_filter_alpha(uint32_t dt_us)
+{
+    float dt = (float)dt_us;
+
+    return dt / (SENSOR_TASK_GYRO_Z_FILTER_TAU_US + dt);
+}
+
 static uint8_t command_is_stationary(const chassis_command_t *command)
 {
     if (command == NULL) {
@@ -155,7 +182,8 @@ static float sensor_task_stddev_from_sums(float sum, float sum_sq, uint32_t coun
 
 static uint32_t sensor_task_get_imu_faults(const imu_t *imu,
                                            float gyro_z_delta,
-                                           uint8_t dt_invalid)
+                                           uint8_t sample_stale,
+                                           const sensor_imu_acq_t *acq)
 {
     uint32_t flags = 0u;
 
@@ -182,30 +210,62 @@ static uint32_t sensor_task_get_imu_faults(const imu_t *imu,
     if (absf_local(gyro_z_delta) > SENSOR_TASK_GYRO_Z_SPIKE_DPS) {
         flags |= APP_IMU_FAULT_GYRO_SPIKE;
     }
-    if (dt_invalid != 0u) {
-        flags |= APP_IMU_FAULT_DT_INVALID;
+    if (sample_stale != 0u) {
+        flags |= APP_IMU_FAULT_SAMPLE_STALE;
+    }
+    if (acq != NULL) {
+        if (acq->window_dt_invalid != 0u) {
+            flags |= APP_IMU_FAULT_DT_INVALID;
+        }
+        if (acq->window_sequence_gap != 0u) {
+            flags |= APP_IMU_FAULT_SEQUENCE_GAP;
+        }
+        if (acq->window_drdy_timeout != 0u) {
+            flags |= APP_IMU_FAULT_DRDY_TIMEOUT;
+        }
+        if (acq->window_read_error != 0u) {
+            flags |= APP_IMU_FAULT_READ_ERROR;
+        }
+        if (acq->window_acq_overrun != 0u) {
+            flags |= APP_IMU_FAULT_ACQ_OVERRUN;
+        }
     }
     return flags;
 }
 
+static void sensor_task_clear_window_faults(sensor_imu_acq_t *acq)
+{
+    acq->window_sequence_gap = 0u;
+    acq->window_drdy_timeout = 0u;
+    acq->window_read_error = 0u;
+    acq->window_acq_overrun = 0u;
+    acq->window_dt_invalid = 0u;
+}
+
 void sensor_task(void *arg)
 {
-    TickType_t next;
-    TickType_t last_retry_tick = 0;
+    TickType_t last_retry_tick = 0u;
     uint32_t retry_count = 0u;
-    uint32_t last_imu_us = 0u;
+    uint32_t last_publish_us = 0u;
+    uint32_t still_hold_us = 0u;
     float last_gyro_z = 0.0f;
+    float gyro_z_for_yaw = 0.0f;
+    float gyro_z_delta = 0.0f;
     float gyro_z_filt = 0.0f;
     float still_gyro_sum = 0.0f;
     float still_gyro_sum_sq = 0.0f;
     uint32_t still_sample_count = 0u;
-    uint32_t still_hold_ms = 0u;
+    float estimator_yaw_deg = 0.0f;
+    float estimator_bias_z = 0.0f;
+    float estimator_confidence = 0.0f;
     yaw_estimator_t yaw_estimator;
     yaw_quat_ekf_t yaw_quat_ekf;
+    sensor_imu_acq_t acq;
     uint8_t have_last_gyro_z = 0u;
     uint8_t gyro_z_filter_ready = 0u;
     uint8_t yaw_estimator_ready = 0u;
     uint8_t yaw_quat_ekf_ready = 0u;
+    uint8_t yaw_stationary = 0u;
     uint8_t imu_initialized = 0u;
     imu_t *imu;
     line_sensor_t *line_sensor;
@@ -220,98 +280,144 @@ void sensor_task(void *arg)
     left_encoder = chassis_system_get_left_encoder();
     right_encoder = chassis_system_get_right_encoder();
 
-    next = xTaskGetTickCount();
     memset(&yaw_estimator, 0, sizeof(yaw_estimator));
-    YawMathAcl_Init();
     memset(&yaw_quat_ekf, 0, sizeof(yaw_quat_ekf));
+    memset(&acq, 0, sizeof(acq));
+    YawMathAcl_Init();
+    Bmi088Drdy_BindCurrentTask();
+    last_publish_us = mspm0_now_us();
 
     for (;;) {
         chassis_feedback_t feedback;
         chassis_command_t command_snapshot;
-        float gyro_z_delta = 0.0f;
-        float gyro_z_scaled = 0.0f;
-        float estimator_yaw_deg = 0.0f;
-        float estimator_bias_z = 0.0f;
-        float estimator_confidence = 0.0f;
-        uint8_t yaw_stationary = 0u;
-        uint32_t imu_dt_us_for_estimator = SENSOR_TASK_BMI088_DEFAULT_DT_US;
-        uint8_t imu_dt_invalid = 0u;
-        float gyro_z_for_yaw = 0.0f;
+        bmi088_drdy_event_t event;
+        uint32_t imu_dt_us = SENSOR_TASK_BMI088_DEFAULT_DT_US;
+        uint32_t now_us;
+        uint32_t sample_age_us = UINT32_MAX;
+        uint8_t fresh_sample = 0u;
+        uint8_t force_publish = 0u;
+        uint8_t sample_stale = 0u;
 
-        memset(&feedback, 0, sizeof(feedback));
         memset(&command_snapshot, 0, sizeof(command_snapshot));
+        memset(&event, 0, sizeof(event));
         app_state_get_command(&command_snapshot);
 
 #if SENSOR_TASK_ENABLE_IMU
         if (imu_initialized == 0u) {
-            TickType_t now = xTaskGetTickCount();
+            TickType_t now_tick = xTaskGetTickCount();
 
             if ((retry_count == 0u) ||
-                ((now - last_retry_tick) >= pdMS_TO_TICKS(1000))) {
+                ((now_tick - last_retry_tick) >= pdMS_TO_TICKS(1000u))) {
+                Bmi088Drdy_BindCurrentTask();
+                acq.last_sequence = 0u;
+                acq.last_timestamp_us = 0u;
                 if (Imu_Init(imu, &k_main_imu_cfg) == 0) {
                     imu_initialized = 1u;
-                    last_imu_us = mspm0_now_us();
                     retry_count = 0u;
-                    uart_printf("sensor: imu init ok backend=%s quat=%u mathacl=%u\r\n",
+                    uart_printf("sensor: imu init ok backend=%s quat=%u mathacl=%u drdy=1\r\n",
                                 Imu_BackendName(imu->cfg.backend),
                                 (unsigned)SENSOR_TASK_QUAT_EKF_ENABLE,
                                 YawMathAcl_IsHardwarePathEnabled());
                 } else {
                     ++retry_count;
+                    force_publish = 1u;
                     uart_printf("sensor: imu init failed, retry=%u\r\n",
                                 (unsigned)retry_count);
                 }
-                last_retry_tick = now;
+                last_retry_tick = now_tick;
+            }
+            if (imu_initialized == 0u) {
+                vTaskDelay(pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS));
+            }
+        } else if (imu->cfg.backend == IMU_BACKEND_BMI088) {
+            uint32_t notification_count =
+                Bmi088Drdy_Wait(&event,
+                                pdMS_TO_TICKS(SENSOR_TASK_BMI088_WAIT_TIMEOUT_MS));
+
+            if (notification_count == 0u) {
+                ++acq.drdy_timeout_count;
+                acq.window_drdy_timeout = 1u;
+                force_publish = 1u;
+            } else {
+                uint32_t sequence_delta;
+
+                fresh_sample = 1u;
+                if (acq.last_sequence == 0u) {
+                    sequence_delta = event.sequence;
+                } else {
+                    sequence_delta = event.sequence - acq.last_sequence;
+                }
+                if (sequence_delta == 0u) {
+                    acq.window_sequence_gap = 1u;
+                    acq.window_dt_invalid = 1u;
+                } else {
+                    acq.drdy_count += sequence_delta;
+                    if (sequence_delta > 1u) {
+                        acq.lost_sample_count += sequence_delta - 1u;
+                        acq.window_sequence_gap = 1u;
+                    }
+                }
+                if (notification_count > 1u) {
+                    acq.acq_overrun_count += notification_count - 1u;
+                    acq.window_acq_overrun = 1u;
+                }
+
+                if (acq.last_timestamp_us != 0u) {
+                    imu_dt_us = event.timestamp_us - acq.last_timestamp_us;
+                    if ((imu_dt_us == 0u) ||
+                        (imu_dt_us > SENSOR_TASK_BMI088_MAX_DT_US)) {
+                        imu_dt_us = SENSOR_TASK_BMI088_DEFAULT_DT_US;
+                        acq.window_dt_invalid = 1u;
+                    }
+                }
+                acq.last_sequence = event.sequence;
+                acq.last_timestamp_us = event.timestamp_us;
+
+                if (Imu_RefreshUsAt(imu,
+                                    imu_dt_us,
+                                    event.timestamp_us,
+                                    event.sequence) != 0) {
+                    acq.window_read_error = 1u;
+                    force_publish = 1u;
+                } else if ((acq.last_temperature_us == 0u) ||
+                           ((event.timestamp_us - acq.last_temperature_us) >=
+                            SENSOR_TASK_BMI088_TEMPERATURE_PERIOD_US)) {
+                    acq.last_temperature_us = event.timestamp_us;
+                    (void)Imu_UpdateTemperature(imu);
+                }
             }
         } else {
-            if (imu->cfg.backend == IMU_BACKEND_BMI088) {
-                uint32_t now_us = mspm0_now_us();
-                uint32_t dt_us = now_us - last_imu_us;
+            vTaskDelay(pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS));
+            Imu_Refresh(imu, SENSOR_TASK_PERIOD_MS);
+            fresh_sample = 1u;
+            imu_dt_us = SENSOR_TASK_PUBLISH_PERIOD_US;
+        }
 
-                if ((last_imu_us == 0u) ||
-                    (dt_us == 0u) ||
-                    (dt_us > SENSOR_TASK_BMI088_MAX_DT_US)) {
-                    dt_us = SENSOR_TASK_BMI088_DEFAULT_DT_US;
-                    imu_dt_invalid = 1u;
-                }
-                last_imu_us = now_us;
-                imu_dt_us_for_estimator = dt_us;
-                Imu_RefreshUs(imu, dt_us);
-            } else {
-                Imu_Refresh(imu, SENSOR_TASK_PERIOD_MS);
-            }
-            if ((imu->ready == 0u) &&
-                !((imu->cfg.backend == IMU_BACKEND_BMI088) &&
-                  (imu->cfg.estimate_gyro_bias != 0u) &&
-                  (imu->bias_committed == 0u)) &&
-                !(imu->cfg.backend == IMU_BACKEND_WIT_UART)) {
-                imu_initialized = 0u;
-            }
+        if ((imu->ready == 0u) &&
+            !((imu->cfg.backend == IMU_BACKEND_BMI088) &&
+              (imu->cfg.estimate_gyro_bias != 0u) &&
+              (imu->bias_committed == 0u)) &&
+            !(imu->cfg.backend == IMU_BACKEND_WIT_UART)) {
+            imu_initialized = 0u;
         }
 #else
-        (void)last_retry_tick;
-        (void)retry_count;
-        (void)imu_initialized;
         imu->ready = 0u;
         imu->stable = 0u;
-        imu->yaw_deg = 0.0f;
-        imu->gyro_z = 0.0f;
-        imu->pitch_deg = 0.0f;
-        imu->roll_deg = 0.0f;
-        imu->accel_x = 0.0f;
-        imu->accel_y = 0.0f;
-        imu->accel_z = 0.0f;
-        imu->gyro_x = 0.0f;
-        imu->gyro_y = 0.0f;
-        imu->uptime_ms = 0u;
-        imu->stable_ms = 0u;
+        imu->bias_committed = 0u;
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS));
 #endif
 
-        if ((imu->ready != 0u) && (imu->bias_committed != 0u)) {
+        if ((fresh_sample != 0u) &&
+            ((imu->cfg.backend != IMU_BACKEND_BMI088) ||
+             (imu->sample_valid != 0u)) &&
+            (imu->ready != 0u) &&
+            (imu->bias_committed != 0u)) {
+            float filter_alpha;
+
             gyro_z_for_yaw = imu->gyro_z;
 #if SENSOR_TASK_QUAT_EKF_ENABLE
             if (imu->cfg.backend == IMU_BACKEND_BMI088) {
-                float dt_s = (float)imu_dt_us_for_estimator / 1000000.0f;
+                float dt_s = (float)imu_dt_us / 1000000.0f;
 
                 if (yaw_quat_ekf_ready == 0u) {
                     YawQuatEkf_Init(&yaw_quat_ekf);
@@ -341,14 +447,103 @@ void sensor_task(void *arg)
             last_gyro_z = gyro_z_for_yaw;
             have_last_gyro_z = 1u;
 
+            filter_alpha = sensor_task_gyro_filter_alpha(imu_dt_us);
             if (gyro_z_filter_ready == 0u) {
                 gyro_z_filt = gyro_z_for_yaw;
                 gyro_z_filter_ready = 1u;
             } else {
-                gyro_z_filt += SENSOR_TASK_GYRO_Z_FILTER_ALPHA *
-                               (gyro_z_for_yaw - gyro_z_filt);
+                gyro_z_filt += filter_alpha * (gyro_z_for_yaw - gyro_z_filt);
             }
-        } else {
+
+#if SENSOR_TASK_YAW_ESTIMATOR_ENABLE
+            if (imu->cfg.backend == IMU_BACKEND_BMI088) {
+                float gyro_z_scaled = gyro_z_for_yaw + imu->gyro_z_bias;
+                float dt_s = (float)imu_dt_us / 1000000.0f;
+                uint8_t still_candidate;
+
+                if (yaw_estimator_ready == 0u) {
+                    YawEstimator_Init(&yaw_estimator, imu->yaw_deg, imu->gyro_z_bias);
+                    yaw_estimator_ready = 1u;
+                }
+                YawEstimator_Predict(&yaw_estimator,
+                                     &k_yaw_estimator_cfg,
+                                     gyro_z_scaled,
+                                     dt_s);
+
+                still_candidate =
+                    ((command_is_stationary(&command_snapshot) != 0u) &&
+                     (absf_local(Encoder_GetSpeedMps(left_encoder)) <=
+                      SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
+                     (absf_local(Encoder_GetSpeedMps(right_encoder)) <=
+                      SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
+                     (absf_local(gyro_z_for_yaw) <= SENSOR_TASK_STILL_GYRO_MAX_DPS) &&
+                     (accel_norm_is_static(imu) != 0u)) ? 1u : 0u;
+
+                if (still_candidate != 0u) {
+                    float stddev;
+
+                    if (still_hold_us < SENSOR_TASK_STILL_HOLD_US) {
+                        uint32_t remaining = SENSOR_TASK_STILL_HOLD_US - still_hold_us;
+                        still_hold_us += (imu_dt_us < remaining) ? imu_dt_us : remaining;
+                    }
+                    still_gyro_sum += gyro_z_for_yaw;
+                    still_gyro_sum_sq += gyro_z_for_yaw * gyro_z_for_yaw;
+                    ++still_sample_count;
+
+                    stddev = sensor_task_stddev_from_sums(still_gyro_sum,
+                                                           still_gyro_sum_sq,
+                                                           still_sample_count);
+                    if ((still_hold_us >= SENSOR_TASK_STILL_HOLD_US) &&
+                        (stddev <= SENSOR_TASK_STILL_GYRO_STD_MAX_DPS)) {
+                        yaw_stationary = 1u;
+                        YawEstimator_UpdateStaticRate(&yaw_estimator,
+                                                      &k_yaw_estimator_cfg,
+                                                      gyro_z_scaled);
+#if SENSOR_TASK_AUTO_BIAS_ENABLE
+                        {
+                            float bias_step =
+                                clampf_local(imu->gyro_z * SENSOR_TASK_AUTO_BIAS_ALPHA,
+                                             -SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS,
+                                             SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS);
+                            float nominal_step =
+                                clampf_local(imu->gyro_z_nominal * SENSOR_TASK_AUTO_BIAS_ALPHA,
+                                             -SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS,
+                                             SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS);
+
+                            Imu_ApplyGyroZBiasRefinementWithSource(imu,
+                                                                  bias_step,
+                                                                  nominal_step,
+                                                                  IMU_BIAS_SOURCE_AUTO);
+                            yaw_estimator.bias_z_dps = imu->gyro_z_bias;
+                        }
+#endif
+                    }
+                } else {
+                    still_gyro_sum = 0.0f;
+                    still_gyro_sum_sq = 0.0f;
+                    still_sample_count = 0u;
+                    still_hold_us = 0u;
+                    yaw_stationary = 0u;
+                }
+
+                estimator_yaw_deg = yaw_estimator.yaw_deg;
+                estimator_bias_z = yaw_estimator.bias_z_dps;
+                estimator_confidence = yaw_estimator.confidence;
+#if SENSOR_TASK_QUAT_EKF_ENABLE
+                if (yaw_quat_ekf_ready != 0u) {
+                    estimator_confidence *= YawQuatEkf_GetConfidence(&yaw_quat_ekf);
+                }
+#endif
+            } else
+#endif
+            {
+                estimator_yaw_deg = imu->yaw_deg;
+                estimator_bias_z = imu->gyro_z_bias;
+                estimator_confidence = 0.0f;
+                yaw_stationary = 0u;
+            }
+        } else if ((imu->ready == 0u) || (imu->bias_committed == 0u)) {
+            gyro_z_for_yaw = 0.0f;
             gyro_z_delta = 0.0f;
             last_gyro_z = 0.0f;
             gyro_z_filt = 0.0f;
@@ -357,97 +552,37 @@ void sensor_task(void *arg)
             still_gyro_sum = 0.0f;
             still_gyro_sum_sq = 0.0f;
             still_sample_count = 0u;
-            still_hold_ms = 0u;
+            still_hold_us = 0u;
             yaw_estimator_ready = 0u;
             yaw_quat_ekf_ready = 0u;
+            yaw_stationary = 0u;
+            estimator_yaw_deg = imu->yaw_deg;
+            estimator_bias_z = imu->gyro_z_bias;
+            estimator_confidence = 0.0f;
             memset(&yaw_estimator, 0, sizeof(yaw_estimator));
             memset(&yaw_quat_ekf, 0, sizeof(yaw_quat_ekf));
         }
 
-#if SENSOR_TASK_YAW_ESTIMATOR_ENABLE
-        if ((imu->ready != 0u) &&
-            (imu->bias_committed != 0u) &&
-            (imu->cfg.backend == IMU_BACKEND_BMI088)) {
-            float dt_s = (float)imu_dt_us_for_estimator / 1000000.0f;
-            uint8_t still_candidate;
+        now_us = mspm0_now_us();
+        if ((force_publish == 0u) &&
+            ((now_us - last_publish_us) < SENSOR_TASK_PUBLISH_PERIOD_US)) {
+            continue;
+        }
+        last_publish_us = now_us;
 
-            gyro_z_scaled = gyro_z_for_yaw + imu->gyro_z_bias;
-            if (yaw_estimator_ready == 0u) {
-                YawEstimator_Init(&yaw_estimator, imu->yaw_deg, imu->gyro_z_bias);
-                yaw_estimator_ready = 1u;
-            }
-            YawEstimator_Predict(&yaw_estimator,
-                                 &k_yaw_estimator_cfg,
-                                 gyro_z_scaled,
-                                 dt_s);
-
-            still_candidate =
-                ((command_is_stationary(&command_snapshot) != 0u) &&
-                 (absf_local(Encoder_GetSpeedMps(left_encoder)) <= SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
-                 (absf_local(Encoder_GetSpeedMps(right_encoder)) <= SENSOR_TASK_STILL_SPEED_MAX_MPS) &&
-                 (absf_local(gyro_z_for_yaw) <= SENSOR_TASK_STILL_GYRO_MAX_DPS) &&
-                 (accel_norm_is_static(imu) != 0u)) ? 1u : 0u;
-
-            if (still_candidate != 0u) {
-                float stddev;
-
-                if (still_hold_ms < SENSOR_TASK_STILL_HOLD_MS) {
-                    still_hold_ms += SENSOR_TASK_PERIOD_MS;
-                }
-                still_gyro_sum += gyro_z_for_yaw;
-                still_gyro_sum_sq += gyro_z_for_yaw * gyro_z_for_yaw;
-                ++still_sample_count;
-
-                stddev = sensor_task_stddev_from_sums(still_gyro_sum,
-                                                       still_gyro_sum_sq,
-                                                       still_sample_count);
-                if ((still_hold_ms >= SENSOR_TASK_STILL_HOLD_MS) &&
-                    (stddev <= SENSOR_TASK_STILL_GYRO_STD_MAX_DPS)) {
-                    yaw_stationary = 1u;
-                    YawEstimator_UpdateStaticRate(&yaw_estimator,
-                                                  &k_yaw_estimator_cfg,
-                                                  gyro_z_scaled);
-#if SENSOR_TASK_AUTO_BIAS_ENABLE
-                    float bias_step = clampf_local(imu->gyro_z * SENSOR_TASK_AUTO_BIAS_ALPHA,
-                                                   -SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS,
-                                                   SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS);
-                    float nominal_step = clampf_local(imu->gyro_z_nominal * SENSOR_TASK_AUTO_BIAS_ALPHA,
-                                                      -SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS,
-                                                      SENSOR_TASK_AUTO_BIAS_STEP_MAX_DPS);
-
-                    Imu_ApplyGyroZBiasRefinementWithSource(imu,
-                                                            bias_step,
-                                                            nominal_step,
-                                                            IMU_BIAS_SOURCE_AUTO);
-                    yaw_estimator.bias_z_dps = imu->gyro_z_bias;
-#endif
-                }
-            } else {
-                still_gyro_sum = 0.0f;
-                still_gyro_sum_sq = 0.0f;
-                still_sample_count = 0u;
-                still_hold_ms = 0u;
-            }
-
-            estimator_yaw_deg = yaw_estimator.yaw_deg;
-            estimator_bias_z = yaw_estimator.bias_z_dps;
-            estimator_confidence = yaw_estimator.confidence;
-#if SENSOR_TASK_QUAT_EKF_ENABLE
-            if (yaw_quat_ekf_ready != 0u) {
-                estimator_confidence *= YawQuatEkf_GetConfidence(&yaw_quat_ekf);
-            }
-#endif
-        } else
-#endif
-        {
-            estimator_yaw_deg = imu->yaw_deg;
-            estimator_bias_z = imu->gyro_z_bias;
-            estimator_confidence = 0.0f;
-            yaw_stationary = 0u;
+        if ((imu->cfg.backend == IMU_BACKEND_BMI088) &&
+            (imu->sample_valid != 0u) &&
+            (imu->sample_timestamp_us != 0u)) {
+            sample_age_us = now_us - imu->sample_timestamp_us;
+        }
+        if ((imu->cfg.backend == IMU_BACKEND_BMI088) &&
+            ((imu->sample_valid == 0u) ||
+             (sample_age_us > SENSOR_TASK_BMI088_STALE_US))) {
+            sample_stale = 1u;
         }
 
         LineSensor_Refresh(line_sensor);
-
+        memset(&feedback, 0, sizeof(feedback));
         feedback.dt_s = (float)SENSOR_TASK_PERIOD_MS / 1000.0f;
         feedback.left_speed_mps = Encoder_GetSpeedMps(left_encoder);
         feedback.right_speed_mps = Encoder_GetSpeedMps(right_encoder);
@@ -458,9 +593,22 @@ void sensor_task(void *arg)
         feedback.imu_stable = imu->stable;
         feedback.imu_bias_committed = imu->bias_committed;
         feedback.imu_bias_source = (uint8_t)imu->bias_source;
+        feedback.imu_sample_valid = imu->sample_valid;
+        feedback.imu_temperature_valid = imu->temperature_valid;
+        feedback.imu_sample_timestamp_us = imu->sample_timestamp_us;
+        feedback.imu_sample_sequence = imu->sample_sequence;
+        feedback.imu_sample_dt_us = imu->sample_dt_us;
+        feedback.imu_sample_age_us = sample_age_us;
+        feedback.imu_drdy_count = acq.drdy_count;
+        feedback.imu_lost_sample_count = acq.lost_sample_count;
+        feedback.imu_drdy_timeout_count = acq.drdy_timeout_count;
+        feedback.imu_read_error_count = imu->sample_read_error_count;
+        feedback.imu_acq_overrun_count = acq.acq_overrun_count;
+        feedback.imu_temperature_c = imu->temperature_c;
         feedback.imu_fault_flags = sensor_task_get_imu_faults(imu,
                                                               gyro_z_delta,
-                                                              imu_dt_invalid);
+                                                              sample_stale,
+                                                              &acq);
         feedback.yaw_deg = estimator_yaw_deg;
         feedback.yaw_est_deg = estimator_yaw_deg;
         feedback.yaw_confidence = estimator_confidence;
@@ -472,7 +620,8 @@ void sensor_task(void *arg)
         feedback.yaw_bias_est_dps = estimator_bias_z;
         feedback.yaw_stationary = yaw_stationary;
         feedback.yaw_source =
-            ((yaw_quat_ekf_ready != 0u) && (imu->cfg.backend == IMU_BACKEND_BMI088)) ? 1u : 0u;
+            ((yaw_quat_ekf_ready != 0u) &&
+             (imu->cfg.backend == IMU_BACKEND_BMI088)) ? 1u : 0u;
         feedback.gyro_z_raw = imu->gyro_z_raw;
         feedback.gyro_z_bias = imu->gyro_z_bias;
         feedback.pitch_deg = imu->pitch_deg;
@@ -488,7 +637,6 @@ void sensor_task(void *arg)
         feedback.line_detected = line_sensor->detected;
         feedback.line_position = line_sensor->position;
         app_state_set_feedback(&feedback);
-
-        vTaskDelayUntil(&next, pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS));
+        sensor_task_clear_window_faults(&acq);
     }
 }

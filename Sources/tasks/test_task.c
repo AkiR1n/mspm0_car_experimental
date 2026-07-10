@@ -1164,7 +1164,9 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
         uart_printf(
             "imu: backend=%s yaw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
             "gz=%.3f gzf=%.3f dgz=%.3f bias=(%.3f,%.3f,%.3f) "
-            "rdy=%u stb=%u biasok=%u bias_src=%s n=%lu up=%lu imuf=0x%08lX "
+            "rdy=%u stb=%u biasok=%u bias_src=%s n=%lu up=%lu "
+            "seq=%lu dt=%lu age=%lu drdy=%lu lost=%lu dto=%lu rerr=%lu ov=%lu "
+            "temp=%.2f tv=%u terr=%lu gzc=%d imuf=0x%08lX "
             "note=%s\r\n",
             Imu_BackendName(imu->cfg.backend),
             snapshot->feedback.yaw_deg,
@@ -1184,6 +1186,18 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             Imu_BiasSourceName(imu->bias_source),
             (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_uptime_ms,
+            (unsigned long)snapshot->feedback.imu_sample_sequence,
+            (unsigned long)snapshot->feedback.imu_sample_dt_us,
+            (unsigned long)snapshot->feedback.imu_sample_age_us,
+            (unsigned long)snapshot->feedback.imu_drdy_count,
+            (unsigned long)snapshot->feedback.imu_lost_sample_count,
+            (unsigned long)snapshot->feedback.imu_drdy_timeout_count,
+            (unsigned long)snapshot->feedback.imu_read_error_count,
+            (unsigned long)snapshot->feedback.imu_acq_overrun_count,
+            snapshot->feedback.imu_temperature_c,
+            (unsigned)snapshot->feedback.imu_temperature_valid,
+            (unsigned long)imu->temperature_read_error_count,
+            (int)imu->gyro_raw_counts[2],
             (unsigned long)snapshot->feedback.imu_fault_flags,
             (snapshot->feedback.yaw_source == 1u) ?
                 "quat_projected_yawrate_no_abs_yaw" :

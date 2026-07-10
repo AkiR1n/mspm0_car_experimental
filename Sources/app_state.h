@@ -12,6 +12,11 @@
 #define APP_IMU_FAULT_BIAS_PENDING    (1u << 5)
 #define APP_IMU_FAULT_GYRO_SPIKE      (1u << 6)
 #define APP_IMU_FAULT_DT_INVALID      (1u << 7)
+#define APP_IMU_FAULT_SAMPLE_STALE    (1u << 8)
+#define APP_IMU_FAULT_SEQUENCE_GAP    (1u << 9)
+#define APP_IMU_FAULT_DRDY_TIMEOUT    (1u << 10)
+#define APP_IMU_FAULT_READ_ERROR      (1u << 11)
+#define APP_IMU_FAULT_ACQ_OVERRUN     (1u << 12)
 
 typedef struct {
     float    dt_s;
@@ -25,6 +30,18 @@ typedef struct {
     uint8_t  imu_bias_committed;
     uint8_t  imu_bias_source;
     uint32_t imu_fault_flags;
+    uint8_t  imu_sample_valid;
+    uint8_t  imu_temperature_valid;
+    uint32_t imu_sample_timestamp_us;
+    uint32_t imu_sample_sequence;
+    uint32_t imu_sample_dt_us;
+    uint32_t imu_sample_age_us;
+    uint32_t imu_drdy_count;
+    uint32_t imu_lost_sample_count;
+    uint32_t imu_drdy_timeout_count;
+    uint32_t imu_read_error_count;
+    uint32_t imu_acq_overrun_count;
+    float    imu_temperature_c;
     float    yaw_deg;
     float    yaw_est_deg;
     float    yaw_confidence;

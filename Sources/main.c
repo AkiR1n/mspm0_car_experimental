@@ -62,7 +62,7 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 
 /*
  * 新主线：
- *   sensor_task     10 ms 采集编码器/IMU/循迹快照
+ *   sensor_task    400 Hz DRDY 采集/姿态更新，10 ms 发布控制快照
  *   control_task    10 ms 执行双轮速度闭环与 Twist(v,w) 差速解算
  *   main_task       10 ms 题目主流程入口
  *   test_task       50 ms 测试、调参、串口调试入口
