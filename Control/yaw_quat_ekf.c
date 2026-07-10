@@ -4,6 +4,7 @@
 
 #define YAW_QUAT_EKF_DEG_TO_RAD 0.017453292519943295f
 #define YAW_QUAT_EKF_RAD_TO_DEG 57.29577951308232f
+#define YAW_QUAT_EKF_REFERENCE_DT_S 0.010f
 
 static float yaw_quat_absf(float value)
 {
@@ -124,6 +125,7 @@ void YawQuatEkf_Update(yaw_quat_ekf_t *ekf,
     float dy;
     float dz;
     float correction_norm;
+    float measurement_scale;
 
     if ((ekf == 0) || (dt_s <= 0.0f)) {
         return;
@@ -138,6 +140,9 @@ void YawQuatEkf_Update(yaw_quat_ekf_t *ekf,
     accel_norm_max = (cfg != 0) ? cfg->accel_norm_max : 11.30f;
     accel_residual_max = (cfg != 0) ? cfg->accel_residual_max : 0.35f;
     max_correction_rad = (cfg != 0) ? cfg->max_correction_rad : 0.035f;
+    measurement_scale = YAW_QUAT_EKF_REFERENCE_DT_S / dt_s;
+    accel_var *= measurement_scale;
+    max_correction_rad *= dt_s / YAW_QUAT_EKF_REFERENCE_DT_S;
 
     wx = gyro_x_dps * YAW_QUAT_EKF_DEG_TO_RAD;
     wy = gyro_y_dps * YAW_QUAT_EKF_DEG_TO_RAD;
