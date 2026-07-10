@@ -1,5 +1,7 @@
 #include "yaw_estimator.h"
 
+#define YAW_ESTIMATOR_REFERENCE_DT_S 0.010f
+
 static float yaw_estimator_wrap_deg(float angle_deg)
 {
     while (angle_deg > 180.0f) {
@@ -49,6 +51,7 @@ void YawEstimator_Predict(yaw_estimator_t *estimator,
     float p11;
     float q_yaw;
     float q_bias;
+    float dt_scale;
 
     if ((estimator == 0) || (estimator->initialized == 0u) || (dt_s <= 0.0f)) {
         return;
@@ -56,6 +59,9 @@ void YawEstimator_Predict(yaw_estimator_t *estimator,
 
     q_yaw = (cfg != 0) ? cfg->process_yaw_var : 0.0005f;
     q_bias = (cfg != 0) ? cfg->process_bias_var : 0.0000005f;
+    dt_scale = dt_s / YAW_ESTIMATOR_REFERENCE_DT_S;
+    q_yaw *= dt_scale;
+    q_bias *= dt_scale;
 
     estimator->yaw_rate_dps = gyro_z_scaled_dps - estimator->bias_z_dps;
     estimator->yaw_deg = yaw_estimator_wrap_deg(estimator->yaw_deg +
@@ -73,7 +79,8 @@ void YawEstimator_Predict(yaw_estimator_t *estimator,
 
 void YawEstimator_UpdateStaticRate(yaw_estimator_t *estimator,
                                    const yaw_estimator_cfg_t *cfg,
-                                   float gyro_z_scaled_dps)
+                                   float gyro_z_scaled_dps,
+                                   float dt_s)
 {
     float r;
     float residual;
@@ -84,11 +91,14 @@ void YawEstimator_UpdateStaticRate(yaw_estimator_t *estimator,
     float p01;
     float p11;
 
-    if ((estimator == 0) || (estimator->initialized == 0u)) {
+    if ((estimator == 0) ||
+        (estimator->initialized == 0u) ||
+        (dt_s <= 0.0f)) {
         return;
     }
 
     r = (cfg != 0) ? cfg->static_rate_var : 0.0025f;
+    r *= YAW_ESTIMATOR_REFERENCE_DT_S / dt_s;
     residual = estimator->bias_z_dps - gyro_z_scaled_dps;
     s = estimator->p11 + r;
     if (s <= 0.0f) {

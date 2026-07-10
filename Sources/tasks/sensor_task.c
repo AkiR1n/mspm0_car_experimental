@@ -498,7 +498,8 @@ void sensor_task(void *arg)
                         yaw_stationary = 1u;
                         YawEstimator_UpdateStaticRate(&yaw_estimator,
                                                       &k_yaw_estimator_cfg,
-                                                      gyro_z_scaled);
+                                                      gyro_z_scaled,
+                                                      dt_s);
 #if SENSOR_TASK_AUTO_BIAS_ENABLE
                         {
                             float bias_step =

@@ -29,6 +29,7 @@ void YawEstimator_Predict(yaw_estimator_t *estimator,
                           float dt_s);
 void YawEstimator_UpdateStaticRate(yaw_estimator_t *estimator,
                                    const yaw_estimator_cfg_t *cfg,
-                                   float gyro_z_scaled_dps);
+                                   float gyro_z_scaled_dps,
+                                   float dt_s);
 
 #endif
