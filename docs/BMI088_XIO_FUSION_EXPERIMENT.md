@@ -92,8 +92,8 @@ Fusion yaw is never fed into `YawEstimator`, so there is no double integration.
 Builds completed on 2026-07-10 without flashing:
 
 ```text
-FUSION: FLASH=119072/131072 bytes (90.84%), SRAM=22048/32768 bytes (67.29%)
-LEGACY: FLASH=108376/131072 bytes (82.68%), SRAM=22048/32768 bytes (67.29%)
+FUSION: FLASH=118400/131072 bytes (90.33%), SRAM=22048/32768 bytes (67.29%)
+LEGACY: FLASH=108408/131072 bytes (82.71%), SRAM=22048/32768 bytes (67.29%)
 ```
 
 These results prove compile/link fit only. Runtime deadline, stack headroom,
