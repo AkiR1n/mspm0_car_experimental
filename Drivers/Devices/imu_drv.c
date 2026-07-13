@@ -37,6 +37,7 @@ const imu_cfg_t IMU_CONFIG_DEFAULT = {
     .accel_axis_sign = { 1, 1, 1 },
     .gyro_axis_map = { IMU_AXIS_X, IMU_AXIS_Y, IMU_AXIS_Z },
     .gyro_axis_sign = { 1, 1, 1 },
+    .gyro_scale = { 1.0f, 1.0f, 1.0f },
     .gyro_z_sign = -1.0f,
     .gyro_sens_override = 0.0f,
 };
@@ -123,6 +124,8 @@ static void Imu_NormalizeAxisConfig(uint8_t map[IMU_AXIS_COUNT], int8_t sign[IMU
 
 static void Imu_NormalizeConfig(imu_cfg_t *cfg)
 {
+    uint8_t axis;
+
     if (cfg == NULL) {
         return;
     }
@@ -152,6 +155,11 @@ static void Imu_NormalizeConfig(imu_cfg_t *cfg)
         cfg->gyro_bias_startup_abs_limit_dps =
             IMU_BMI088_DEFAULT_STARTUP_BIAS_ABS_LIMIT_DPS;
     }
+    for (axis = 0u; axis < IMU_AXIS_COUNT; ++axis) {
+        if (cfg->gyro_scale[axis] <= 0.0f) {
+            cfg->gyro_scale[axis] = 1.0f;
+        }
+    }
     cfg->gyro_z_sign = (cfg->gyro_z_sign < 0.0f) ? -1.0f : 1.0f;
 }
 
@@ -172,6 +180,8 @@ static void Imu_ResetBmi088BiasAccum(imu_t *imu)
     imu->gyro_bias_sample_count = 0u;
     imu->gyro_bias_elapsed_ms = 0u;
     imu->gyro_z_nominal_bias_accum = 0.0f;
+    imu->gyro_x_bias_accum_sq = 0.0f;
+    imu->gyro_y_bias_accum_sq = 0.0f;
     imu->gyro_z_bias_accum_sq = 0.0f;
     imu->gyro_bias_accum_max_abs = 0.0f;
     imu->gyro_x_bias_accum = 0.0f;
@@ -179,25 +189,35 @@ static void Imu_ResetBmi088BiasAccum(imu_t *imu)
     imu->gyro_z_bias_accum = 0.0f;
 }
 
-static uint8_t Imu_Bmi088StartupBiasQualityOk(const imu_t *imu, float mean_z_dps)
+static uint8_t Imu_Bmi088StartupBiasQualityOk(imu_t *imu,
+                                               const float mean_dps[IMU_AXIS_COUNT])
 {
-    float variance;
+    const float sum_sq[IMU_AXIS_COUNT] = {
+        imu->gyro_x_bias_accum_sq,
+        imu->gyro_y_bias_accum_sq,
+        imu->gyro_z_bias_accum_sq,
+    };
     float std_limit_sq;
+    uint8_t axis;
 
     if ((imu == NULL) || (imu->gyro_bias_sample_count == 0u)) {
         return 0u;
     }
 
-    variance = (imu->gyro_z_bias_accum_sq / (float)imu->gyro_bias_sample_count) -
-               (mean_z_dps * mean_z_dps);
-    if (variance < 0.0f) {
-        variance = 0.0f;
-    }
-
     std_limit_sq = imu->cfg.gyro_bias_startup_std_limit_dps *
                    imu->cfg.gyro_bias_startup_std_limit_dps;
-    if (variance > std_limit_sq) {
-        return 0u;
+    for (axis = 0u; axis < IMU_AXIS_COUNT; ++axis) {
+        float variance =
+            (sum_sq[axis] / (float)imu->gyro_bias_sample_count) -
+            (mean_dps[axis] * mean_dps[axis]);
+
+        if (variance < 0.0f) {
+            variance = 0.0f;
+        }
+        imu->gyro_bias_stddev[axis] = __builtin_sqrtf(variance);
+        if (variance > std_limit_sq) {
+            return 0u;
+        }
     }
     if (imu->gyro_bias_accum_max_abs > imu->cfg.gyro_bias_startup_abs_limit_dps) {
         return 0u;
@@ -239,6 +259,8 @@ static void Imu_ResetData(imu_t *imu)
     imu->yaw_deg = 0.0f;
     imu->yaw_deg_raw = 0.0f;
     imu->yaw_nominal_deg = 0.0f;
+    imu->yaw_unwrapped_deg = 0.0f;
+    imu->yaw_nominal_unwrapped_deg = 0.0f;
     imu->yaw_rel_deg = 0.0f;
     imu->pitch_deg = 0.0f;
     imu->roll_deg = 0.0f;
@@ -272,10 +294,15 @@ static void Imu_ResetData(imu_t *imu)
     imu->bias_source = IMU_BIAS_SOURCE_NONE;
     imu->gyro_bias_sample_count = 0u;
     imu->gyro_bias_elapsed_ms = 0u;
+    imu->gyro_bias_retry_count = 0u;
     imu->gyro_bias_track_still_ms = 0u;
     imu->gyro_z_bias_track_still_ms = 0u;
     imu->yaw_zero_deg = 0.0f;
     imu->gyro_sens_lsb_per_dps = 0.0f;
+    for (axis = 0u; axis < IMU_AXIS_COUNT; ++axis) {
+        imu->gyro_scale[axis] = 1.0f;
+        imu->gyro_bias_stddev[axis] = 0.0f;
+    }
     imu->gyro_x_bias = 0.0f;
     imu->gyro_y_bias = 0.0f;
     imu->gyro_z_bias = 0.0f;
@@ -285,6 +312,8 @@ static void Imu_ResetData(imu_t *imu)
     imu->gyro_z_nominal = 0.0f;
     imu->gyro_z_nominal_bias = 0.0f;
     imu->gyro_z_nominal_bias_accum = 0.0f;
+    imu->gyro_x_bias_accum_sq = 0.0f;
+    imu->gyro_y_bias_accum_sq = 0.0f;
     imu->gyro_z_bias_accum_sq = 0.0f;
     imu->gyro_bias_accum_max_abs = 0.0f;
     imu->gyro_x_bias_accum = 0.0f;
@@ -317,9 +346,8 @@ static int Imu_InitBmi088(imu_t *imu)
     imu->stable_hold_accum_ms = 0u;
     imu->bias_committed = (imu->cfg.estimate_gyro_bias != 0u) ? 0u : 1u;
     imu->gyro_sens_lsb_per_dps =
-        (imu->cfg.gyro_sens_override > 0.0f) ?
-            imu->cfg.gyro_sens_override :
-            IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
+        IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS /
+        imu->cfg.gyro_scale[2];
     return 0;
 }
 
@@ -413,6 +441,7 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
     float accel_body[IMU_AXIS_COUNT];
     float gyro_body_nominal[IMU_AXIS_COUNT];
     float gyro_body_scaled[IMU_AXIS_COUNT];
+    float effective_gyro_scale[IMU_AXIS_COUNT];
     float gyro_corrected[IMU_AXIS_COUNT];
     float gyro_z_nominal_corrected;
     uint32_t accumulated_us;
@@ -458,20 +487,28 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
                   imu->cfg.gyro_axis_sign,
                   gyro_body_nominal);
     gyro_body_nominal[2] *= imu->cfg.gyro_z_sign;
-    gyro_body_scaled[0] = gyro_body_nominal[0];
-    gyro_body_scaled[1] = gyro_body_nominal[1];
-    gyro_body_scaled[2] = gyro_body_nominal[2];
+    effective_gyro_scale[0] = imu->cfg.gyro_scale[0];
+    effective_gyro_scale[1] = imu->cfg.gyro_scale[1];
+    effective_gyro_scale[2] = imu->cfg.gyro_scale[2];
     if ((imu->cfg.gyro_sens_override > 0.0f) &&
         (imu->cfg.gyro_sens_override != IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS)) {
         float gyro_scale = IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS / imu->cfg.gyro_sens_override;
 
-        gyro_body_scaled[0] *= gyro_scale;
-        gyro_body_scaled[1] *= gyro_scale;
-        gyro_body_scaled[2] *= gyro_scale;
+        effective_gyro_scale[0] = gyro_scale;
+        effective_gyro_scale[1] = gyro_scale;
+        effective_gyro_scale[2] = gyro_scale;
         imu->gyro_sens_lsb_per_dps = imu->cfg.gyro_sens_override;
     } else {
-        imu->gyro_sens_lsb_per_dps = IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
+        imu->gyro_sens_lsb_per_dps =
+            IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS /
+            imu->cfg.gyro_scale[2];
     }
+    gyro_body_scaled[0] = gyro_body_nominal[0] * effective_gyro_scale[0];
+    gyro_body_scaled[1] = gyro_body_nominal[1] * effective_gyro_scale[1];
+    gyro_body_scaled[2] = gyro_body_nominal[2] * effective_gyro_scale[2];
+    imu->gyro_scale[0] = effective_gyro_scale[0];
+    imu->gyro_scale[1] = effective_gyro_scale[1];
+    imu->gyro_scale[2] = effective_gyro_scale[2];
 
     imu->accel_x = accel_body[0];
     imu->accel_y = accel_body[1];
@@ -495,6 +532,8 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
         imu->gyro_x_bias_accum += gyro_body_scaled[0];
         imu->gyro_y_bias_accum += gyro_body_scaled[1];
         imu->gyro_z_bias_accum += gyro_body_scaled[2];
+        imu->gyro_x_bias_accum_sq += gyro_body_scaled[0] * gyro_body_scaled[0];
+        imu->gyro_y_bias_accum_sq += gyro_body_scaled[1] * gyro_body_scaled[1];
         imu->gyro_z_bias_accum_sq += gyro_body_scaled[2] * gyro_body_scaled[2];
         imu->gyro_z_nominal_bias_accum += gyro_body_nominal[2];
         {
@@ -509,14 +548,17 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
         if ((imu->gyro_bias_elapsed_ms >= imu->cfg.gyro_bias_sample_ms) &&
             (imu->gyro_bias_sample_count > 0u)) {
             const float inv_count = 1.0f / (float)imu->gyro_bias_sample_count;
-            float startup_gyro_z_bias = imu->gyro_z_bias_accum * inv_count;
+            float startup_bias[IMU_AXIS_COUNT];
             uint8_t startup_bias_ok;
 
-            imu->gyro_x_bias = imu->gyro_x_bias_accum * inv_count;
-            imu->gyro_y_bias = imu->gyro_y_bias_accum * inv_count;
-            imu->gyro_z_bias = startup_gyro_z_bias;
+            startup_bias[0] = imu->gyro_x_bias_accum * inv_count;
+            startup_bias[1] = imu->gyro_y_bias_accum * inv_count;
+            startup_bias[2] = imu->gyro_z_bias_accum * inv_count;
+            imu->gyro_x_bias = startup_bias[0];
+            imu->gyro_y_bias = startup_bias[1];
+            imu->gyro_z_bias = startup_bias[2];
             imu->gyro_z_nominal_bias = imu->gyro_z_nominal_bias_accum * inv_count;
-            startup_bias_ok = Imu_Bmi088StartupBiasQualityOk(imu, startup_gyro_z_bias);
+            startup_bias_ok = Imu_Bmi088StartupBiasQualityOk(imu, startup_bias);
 
             if (startup_bias_ok != 0u) {
                 imu->ready = sample.ready;
@@ -539,6 +581,7 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
                 imu->stable_hold_accum_ms = 0u;
                 imu->yaw_zeroed = (imu->cfg.zero_yaw_on_stable != 0u) ? 1u : imu->yaw_zeroed;
             } else {
+                ++imu->gyro_bias_retry_count;
                 Imu_ResetBmi088BiasAccum(imu);
             }
         }
@@ -605,10 +648,14 @@ static int Imu_RefreshBmi088Us(imu_t *imu,
     if ((imu->cfg.integrate_gyro_yaw != 0u) &&
         (imu->ready != 0u) &&
         (imu->bias_committed != 0u)) {
+        const float dt_s = (float)dt_us / 1000000.0f;
+
+        imu->yaw_unwrapped_deg += imu->gyro_z * dt_s;
+        imu->yaw_nominal_unwrapped_deg += imu->gyro_z_nominal * dt_s;
         imu->yaw_deg = Imu_WrapAngleDeg(imu->yaw_deg +
-                                        (imu->gyro_z * ((float)dt_us / 1000000.0f)));
+                                        (imu->gyro_z * dt_s));
         imu->yaw_nominal_deg = Imu_WrapAngleDeg(imu->yaw_nominal_deg +
-                                                (imu->gyro_z_nominal * ((float)dt_us / 1000000.0f)));
+                                                (imu->gyro_z_nominal * dt_s));
         imu->yaw_rel_deg = imu->yaw_deg;
         imu->yaw_deg_raw = imu->yaw_deg;
     }
@@ -717,12 +764,33 @@ void Imu_SetGyroZSign(imu_t *imu, float sign)
 void Imu_SetGyroSensOverride(imu_t *imu, float sens)
 {
     if (imu != NULL) {
+        float scale;
+
         imu->cfg.gyro_sens_override = (sens > 0.0f) ? sens : 0.0f;
+        scale = (imu->cfg.gyro_sens_override > 0.0f) ?
+            (IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS /
+             imu->cfg.gyro_sens_override) : 1.0f;
+        imu->gyro_scale[0] = scale;
+        imu->gyro_scale[1] = scale;
+        imu->gyro_scale[2] = scale;
         imu->gyro_sens_lsb_per_dps =
             (imu->cfg.gyro_sens_override > 0.0f) ?
                 imu->cfg.gyro_sens_override :
                 IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS;
     }
+}
+
+void Imu_SetGyroScaleZ(imu_t *imu, float scale)
+{
+    if ((imu == NULL) || (scale <= 0.0f)) {
+        return;
+    }
+
+    imu->cfg.gyro_sens_override = 0.0f;
+    imu->cfg.gyro_scale[2] = scale;
+    imu->gyro_scale[2] = scale;
+    imu->gyro_sens_lsb_per_dps =
+        IMU_BMI088_DEFAULT_GYRO_SENS_LSB_PER_DPS / scale;
 }
 
 void Imu_ApplyGyroZBiasRefinement(imu_t *imu,

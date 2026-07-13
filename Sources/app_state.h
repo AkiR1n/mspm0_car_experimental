@@ -17,6 +17,7 @@
 #define APP_IMU_FAULT_DRDY_TIMEOUT    (1u << 10)
 #define APP_IMU_FAULT_READ_ERROR      (1u << 11)
 #define APP_IMU_FAULT_ACQ_OVERRUN     (1u << 12)
+#define APP_IMU_FAULT_ATTITUDE_RECOVERY (1u << 13)
 
 typedef struct {
     float    dt_s;
@@ -47,14 +48,31 @@ typedef struct {
     float    yaw_confidence;
     float    yaw_raw_deg;
     float    yaw_rel_deg;
+    float    yaw_unwrapped_deg;
+    float    yaw_fusion_raw_unwrapped_deg;
+    float    yaw_heading_offset_deg;
+    float    yaw_nominal_unwrapped_deg;
     float    gyro_z;
+    float    gyro_z_nominal;
     float    gyro_z_filt;
     float    gyro_z_delta;
     float    yaw_bias_est_dps;
     uint8_t  yaw_stationary;
+    uint8_t  yaw_stationary_reject_flags;
     uint8_t  yaw_source;
+    uint8_t  fusion_startup;
+    uint8_t  fusion_angular_rate_recovery;
+    uint8_t  fusion_acceleration_recovery;
+    uint8_t  fusion_accelerometer_ignored;
+    float    fusion_acceleration_error_deg;
     float    gyro_z_raw;
     float    gyro_z_bias;
+    float    gyro_z_nominal_bias;
+    float    gyro_scale_z;
+    uint32_t gyro_bias_retry_count;
+    float    gyro_bias_stddev_x;
+    float    gyro_bias_stddev_y;
+    float    gyro_bias_stddev_z;
     float    pitch_deg;
     float    roll_deg;
     float    accel_x;
@@ -182,6 +200,7 @@ typedef struct {
 typedef struct {
     app_mode_t           mode;
     app_main_state_t     main_state;
+    uint8_t              imu_calibration_active;
     app_challenge_info_t challenge;
     chassis_feedback_t   feedback;
     chassis_command_t    command;
@@ -193,6 +212,8 @@ void app_state_set_mode(app_mode_t mode);
 app_mode_t app_state_get_mode(void);
 void app_state_set_main_state(app_main_state_t state);
 app_main_state_t app_state_get_main_state(void);
+void app_state_set_imu_calibration_active(uint8_t active);
+uint8_t app_state_get_imu_calibration_active(void);
 void app_state_set_challenge(const app_challenge_info_t *challenge);
 void app_state_get_challenge(app_challenge_info_t *challenge);
 void app_state_emit_event(app_event_id_t event_id);

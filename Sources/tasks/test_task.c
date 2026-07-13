@@ -18,6 +18,7 @@
 #include "encoder_hal.h"
 #include "imu_drv.h"
 #include "linetracker.h"
+#include "oled_hardware_i2c.h"
 #include "pid.h"
 #include "uart_printf.h"
 #include "uart_rx.h"
@@ -110,9 +111,11 @@ typedef struct {
 
 static uint8_t  s_imu_only_mode = 0u;
 static uint8_t  s_bmi088_diag_mode = 0u;
+static uint8_t  s_imu_cal_mode = 0u;
 static uint8_t  s_human_report_enabled = 0u;
 static uint32_t s_imu_report_period_ms = MODE_REPORT_PERIOD_MS;
 static uint32_t s_bmi088_diag_period_ms = 500u;
+static uint32_t s_imu_cal_period_ms = 100u;
 static uint32_t s_uart0_non_ascii_drop = 0u;
 static uint32_t s_uart0_line_too_long = 0u;
 static uint32_t s_uart1_non_ascii_drop = 0u;
@@ -406,6 +409,19 @@ static void apply_stop_command(void)
     command.enable_closed_loop = 0u;
     app_state_set_mode(APP_MODE_STOP);
     app_state_set_command(&command);
+}
+
+static void set_imu_calibration_mode(uint8_t enabled)
+{
+    if (enabled != 0u) {
+        apply_stop_command();
+        s_human_report_enabled = 0u;
+        s_imu_cal_mode = 1u;
+        app_state_set_imu_calibration_active(1u);
+    } else {
+        s_imu_cal_mode = 0u;
+        app_state_set_imu_calibration_active(0u);
+    }
 }
 
 static float imubias_stddev(float sum, float sum_sq, uint32_t count)
@@ -1155,6 +1171,17 @@ static void emit_auto_sample(test_task_ctx_t *ctx, uint32_t now_ms, uint32_t irq
         (unsigned long)snapshot.feedback.imu_fault_flags);
 }
 
+static const char *imu_yaw_source_name(uint8_t yaw_source)
+{
+    if (yaw_source == 2u) {
+        return "xio_fusion";
+    }
+    if (yaw_source == 1u) {
+        return "legacy_quat";
+    }
+    return "backend";
+}
+
 static void emit_imu_only(const app_state_snapshot_t *snapshot)
 {
     imu_t *imu = chassis_system_get_imu();
@@ -1162,33 +1189,39 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
 
     if ((imu != NULL) && (imu->cfg.backend == IMU_BACKEND_BMI088)) {
         uart_printf(
-            "imu: backend=%s yaw=%.3f ye=%.3f yc=%.3f yb=%.6f ys=%u "
-            "gz=%.3f gzf=%.3f dgz=%.3f bias=(%.3f,%.3f,%.3f) "
-            "rdy=%u stb=%u biasok=%u bias_src=%s n=%lu up=%lu "
-            "seq=%lu dt=%lu age=%lu drdy=%lu lost=%lu dto=%lu rerr=%lu ov=%lu "
-            "temp=%.2f tv=%u terr=%lu gzc=%d imuf=0x%08lX "
-            "note=%s\r\n",
+            "imu: backend=%s alg=%s yaw=%.3f yuw=%.3f ye=%.3f ys=%u "
+            "gz=%.3f gzf=%.3f bias=(%.3f,%.3f,%.3f) "
+            "rdy=%u stb=%u biasok=%u up=%lu seq=%lu dt=%lu age=%lu "
+            "imuf=0x%08lX\r\n",
             Imu_BackendName(imu->cfg.backend),
+            imu_yaw_source_name(snapshot->feedback.yaw_source),
             snapshot->feedback.yaw_deg,
+            snapshot->feedback.yaw_unwrapped_deg,
             snapshot->feedback.yaw_est_deg,
-            snapshot->feedback.yaw_confidence,
-            snapshot->feedback.yaw_bias_est_dps,
             (unsigned)snapshot->feedback.yaw_stationary,
             snapshot->feedback.gyro_z,
             snapshot->feedback.gyro_z_filt,
-            snapshot->feedback.gyro_z_delta,
             imu->gyro_x_bias,
             imu->gyro_y_bias,
             imu->gyro_z_bias,
             (unsigned)snapshot->feedback.imu_ready,
             (unsigned)snapshot->feedback.imu_stable,
             (unsigned)imu->bias_committed,
-            Imu_BiasSourceName(imu->bias_source),
-            (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_uptime_ms,
             (unsigned long)snapshot->feedback.imu_sample_sequence,
             (unsigned long)snapshot->feedback.imu_sample_dt_us,
             (unsigned long)snapshot->feedback.imu_sample_age_us,
+            (unsigned long)snapshot->feedback.imu_fault_flags);
+        uart_printf(
+            "imud: yc=%.3f yb=%.6f dgz=%.3f src=%s n=%lu "
+            "drdy=%lu lost=%lu dto=%lu rerr=%lu ov=%lu "
+            "temp=%.2f tv=%u terr=%lu gzc=%d "
+            "fusion=(s%u,ar%u,xr%u,ai%u,ae%.2f) note=%s\r\n",
+            snapshot->feedback.yaw_confidence,
+            snapshot->feedback.yaw_bias_est_dps,
+            snapshot->feedback.gyro_z_delta,
+            Imu_BiasSourceName(imu->bias_source),
+            (unsigned long)imu->gyro_bias_sample_count,
             (unsigned long)snapshot->feedback.imu_drdy_count,
             (unsigned long)snapshot->feedback.imu_lost_sample_count,
             (unsigned long)snapshot->feedback.imu_drdy_timeout_count,
@@ -1198,10 +1231,17 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
             (unsigned)snapshot->feedback.imu_temperature_valid,
             (unsigned long)imu->temperature_read_error_count,
             (int)imu->gyro_raw_counts[2],
-            (unsigned long)snapshot->feedback.imu_fault_flags,
-            (snapshot->feedback.yaw_source == 1u) ?
-                "quat_projected_yawrate_no_abs_yaw" :
-                ((imu->cfg.integrate_gyro_yaw != 0u) ? "gyro_integral_yaw_drift" : "no_dmp_yaw"));
+            (unsigned)snapshot->feedback.fusion_startup,
+            (unsigned)snapshot->feedback.fusion_angular_rate_recovery,
+            (unsigned)snapshot->feedback.fusion_acceleration_recovery,
+            (unsigned)snapshot->feedback.fusion_accelerometer_ignored,
+            snapshot->feedback.fusion_acceleration_error_deg,
+            (snapshot->feedback.yaw_source == 2u) ?
+                "xio_6axis_no_absolute_yaw" :
+                ((snapshot->feedback.yaw_source == 1u) ?
+                    "quat_projected_yawrate_no_abs_yaw" :
+                    ((imu->cfg.integrate_gyro_yaw != 0u) ?
+                        "gyro_integral_yaw_drift" : "no_dmp_yaw")));
         return;
     }
 
@@ -1235,6 +1275,51 @@ static void emit_imu_only(const app_state_snapshot_t *snapshot)
         (unsigned long)stats.sync_drop,
         (unsigned long)stats.rx_overflow,
         (unsigned long)stats.hw_overrun);
+}
+
+static void emit_imu_cal(const app_state_snapshot_t *snapshot)
+{
+    imu_t *imu = chassis_system_get_imu();
+
+    if ((snapshot == NULL) || (imu == NULL) ||
+        (imu->cfg.backend != IMU_BACKEND_BMI088)) {
+        uart_printf("imucal,backend=none\r\n");
+        return;
+    }
+
+    (void)uart0_printf_async(
+        "imucal,s=%lu,t=%lu,dt=%lu,a=%lu,y=%.4f,yf=%.4f,yi=%.4f,yn=%.4f,ho=%.4f,"
+        "g=%.4f,gn=%.4f,b=%.4f,bn=%.4f,sc=%.7f,tc=%.2f,"
+        "r=%u,st=%u,bo=%u,ys=%u,sr=%u,br=%lu,sx=%.4f,sy=%.4f,sz=%.4f,"
+        "l=%lu,to=%lu,e=%lu,o=%lu\r\n",
+        (unsigned long)snapshot->feedback.imu_sample_sequence,
+        (unsigned long)snapshot->feedback.imu_sample_timestamp_us,
+        (unsigned long)snapshot->feedback.imu_sample_dt_us,
+        (unsigned long)snapshot->feedback.imu_sample_age_us,
+        snapshot->feedback.yaw_unwrapped_deg,
+        snapshot->feedback.yaw_fusion_raw_unwrapped_deg,
+        imu->yaw_unwrapped_deg,
+        snapshot->feedback.yaw_nominal_unwrapped_deg,
+        snapshot->feedback.yaw_heading_offset_deg,
+        snapshot->feedback.gyro_z,
+        snapshot->feedback.gyro_z_nominal,
+        snapshot->feedback.gyro_z_bias,
+        snapshot->feedback.gyro_z_nominal_bias,
+        snapshot->feedback.gyro_scale_z,
+        snapshot->feedback.imu_temperature_c,
+        (unsigned)snapshot->feedback.imu_ready,
+        (unsigned)snapshot->feedback.imu_stable,
+        (unsigned)imu->bias_committed,
+        (unsigned)snapshot->feedback.yaw_stationary,
+        (unsigned)snapshot->feedback.yaw_stationary_reject_flags,
+        (unsigned long)snapshot->feedback.gyro_bias_retry_count,
+        snapshot->feedback.gyro_bias_stddev_x,
+        snapshot->feedback.gyro_bias_stddev_y,
+        snapshot->feedback.gyro_bias_stddev_z,
+        (unsigned long)snapshot->feedback.imu_lost_sample_count,
+        (unsigned long)snapshot->feedback.imu_drdy_timeout_count,
+        (unsigned long)snapshot->feedback.imu_read_error_count,
+        (unsigned long)snapshot->feedback.imu_acq_overrun_count);
 }
 
 static void emit_bmi088_diag_line(void)
@@ -1762,12 +1847,18 @@ static void print_uart_stats(void)
 {
     uart_rx_stats_t uart0;
     bt_uart_stats_t uart1;
+    oled_i2c_stats_t oled;
 
     uart_rx_get_stats(&uart0);
     bt_uart_get_stats(&uart1);
-    uart_printf("uart0 rx_overflow=%lu hw_overrun=%lu non_ascii=%lu line_long=%lu\r\n",
+    OLED_GetI2cStats(&oled);
+    uart_printf("uart0 rx_overflow=%lu hw_overrun=%lu tx_drop=%lu txq=%lu txs=%lu txp=%lu non_ascii=%lu line_long=%lu\r\n",
                 (unsigned long)uart0.rx_overflow,
                 (unsigned long)uart0.hw_overrun,
+                (unsigned long)uart0.tx_drop,
+                (unsigned long)uart0.tx_enqueued,
+                (unsigned long)uart0.tx_sent,
+                (unsigned long)uart0.tx_pending,
                 (unsigned long)s_uart0_non_ascii_drop,
                 (unsigned long)s_uart0_line_too_long);
     uart_printf("uart1 rx_overflow=%lu hw_overrun=%lu non_ascii=%lu line_long=%lu\r\n",
@@ -1775,6 +1866,10 @@ static void print_uart_stats(void)
                 (unsigned long)uart1.hw_overrun,
                 (unsigned long)s_uart1_non_ascii_drop,
                 (unsigned long)s_uart1_line_too_long);
+    uart_printf("oled timeout=%lu recovery=%lu write_error=%lu\r\n",
+                (unsigned long)oled.timeout_count,
+                (unsigned long)oled.recovery_count,
+                (unsigned long)oled.write_error_count);
 }
 
 static void print_imu_uart_stats(void)
@@ -1880,7 +1975,7 @@ static void print_help(void)
 {
     uart_printf("test task ready\r\n");
     uart_printf("keys: key1=q1_run key2=q2_run key3=q3_run key4=q4_run\r\n");
-    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | taskstat | status | report,on|off | main | stop | imu[,<ms>] | bmi088[,<ms>|once] | imubias[,<sec>|stop] | imuz,<sign> | imus,<sens>\r\n");
+    uart_printf("cmd: q1 | q2 | q3 | q4 | run | straight[,dist_m[,v_mps]] | line[,v_mps[,dist_m]] | <left%%>,<right%%> | spd,<left_mps>,<right_mps> | twist,<v>,<w> | pid[|l|r],kp,ki,kd[,ff] | showpid | linepol,<0|1> | lineraw | linecfg[,reset|<idx>,<pin>] | uartstat[,clear] | imustat | taskstat | status | report,on|off | main | stop | imu[,<ms>] | imucal[,<ms>] | bmi088[,<ms>|once] | imubias[,<sec>|stop] | imuz,<sign> | imus,<sens> | imuscale,<scale>\r\n");
     uart_printf("auto: auto,on|off | auto,phase,<label> | auto,duty,<l%%>,<r%%> | auto,spd,<l>,<r> | auto,pid | auto,pid,<left|right|both>,kp,ki,kd[,ff] | auto,sample | auto,stop\r\n");
     print_pid_line("left", 0);
     print_pid_line("right", 1);
@@ -2125,6 +2220,7 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
         return;
     }
     if (strcmp(line, "stop") == 0) {
+        set_imu_calibration_mode(0u);
         apply_stop_command();
         uart_printf("cmd=stop\r\n");
         return;
@@ -2133,6 +2229,7 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
         s_imu_only_mode = (s_imu_only_mode == 0u) ? 1u : 0u;
         if (s_imu_only_mode != 0u) {
             s_bmi088_diag_mode = 0u;
+            set_imu_calibration_mode(0u);
         }
         uart_printf("imu=%s\r\n", (s_imu_only_mode != 0u) ? "on" : "off");
         return;
@@ -2145,7 +2242,40 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
             s_imu_report_period_ms = (uint32_t)ms;
             s_imu_only_mode = 1u;
             s_bmi088_diag_mode = 0u;
+            set_imu_calibration_mode(0u);
             uart_printf("imu=on period=%lums\r\n", ms);
+        }
+        return;
+    }
+    if (strcmp(line, "imucal") == 0) {
+        set_imu_calibration_mode((s_imu_cal_mode == 0u) ? 1u : 0u);
+        if (s_imu_cal_mode != 0u) {
+            s_imu_only_mode = 0u;
+            s_bmi088_diag_mode = 0u;
+        }
+        uart_printf("imucal=%s period=%lums\r\n",
+                    (s_imu_cal_mode != 0u) ? "on" : "off",
+                    (unsigned long)s_imu_cal_period_ms);
+        return;
+    }
+    if (strcmp(line, "imucal,off") == 0) {
+        set_imu_calibration_mode(0u);
+        uart_printf("imucal=off period=%lums\r\n",
+                    (unsigned long)s_imu_cal_period_ms);
+        return;
+    }
+    if (strncmp(line, "imucal,", 7) == 0) {
+        char *cursor = line + 7;
+        char *endptr;
+        long ms = strtol(cursor, &endptr, 10);
+        if ((endptr != cursor) && (ms >= 50L) && (ms <= 2000L)) {
+            s_imu_cal_period_ms = (uint32_t)ms;
+            set_imu_calibration_mode(1u);
+            s_imu_only_mode = 0u;
+            s_bmi088_diag_mode = 0u;
+            uart_printf("imucal=on period=%lums\r\n", ms);
+        } else {
+            uart_printf("imucal parse error: %s\r\n", line);
         }
         return;
     }
@@ -2153,6 +2283,7 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
         s_bmi088_diag_mode = (s_bmi088_diag_mode == 0u) ? 1u : 0u;
         if (s_bmi088_diag_mode != 0u) {
             s_imu_only_mode = 0u;
+            set_imu_calibration_mode(0u);
         }
         uart_printf("bmi088=%s period=%lums\r\n",
                     (s_bmi088_diag_mode != 0u) ? "on" : "off",
@@ -2171,6 +2302,7 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
             s_bmi088_diag_period_ms = (uint32_t)ms;
             s_bmi088_diag_mode = 1u;
             s_imu_only_mode = 0u;
+            set_imu_calibration_mode(0u);
             uart_printf("bmi088=on period=%lums\r\n", ms);
         } else {
             uart_printf("bmi088 parse error: %s\r\n", line);
@@ -2219,6 +2351,20 @@ static void handle_command_line(test_task_ctx_t *ctx, char *line)
             uart_printf("imus=%.1f gsens=%.1f\r\n",
                         chassis_system_get_imu()->cfg.gyro_sens_override,
                         chassis_system_get_imu()->gyro_sens_lsb_per_dps);
+        }
+        return;
+    }
+    if (strncmp(line, "imuscale,", 9) == 0) {
+        char *cursor = line + 9;
+        char *endptr;
+        float scale = strtof(cursor, &endptr);
+        if ((endptr != cursor) && (scale >= 0.90f) && (scale <= 1.10f)) {
+            Imu_SetGyroScaleZ(chassis_system_get_imu(), scale);
+            uart_printf("imuscale=%.7f effective_sens=%.4f\r\n",
+                        chassis_system_get_imu()->gyro_scale[2],
+                        chassis_system_get_imu()->gyro_sens_lsb_per_dps);
+        } else {
+            uart_printf("imuscale parse/range error: %s\r\n", line);
         }
         return;
     }
@@ -2473,14 +2619,22 @@ void test_task(void *arg)
         {
             uint32_t period = MODE_REPORT_PERIOD_MS;
 
-            if (s_bmi088_diag_mode != 0u) {
+            if (s_imu_cal_mode != 0u) {
+                period = s_imu_cal_period_ms;
+            } else if (s_bmi088_diag_mode != 0u) {
                 period = s_bmi088_diag_period_ms;
             } else if (s_imu_only_mode != 0u) {
                 period = s_imu_report_period_ms;
             }
             if ((now_ms - ctx.last_report_tick_ms) >= period) {
+                ctx.last_report_tick_ms = now_ms;
                 irq_per_s = calc_irq_per_second(&ctx, now_ms);
-                if (s_bmi088_diag_mode != 0u) {
+                if (s_imu_cal_mode != 0u) {
+                    app_state_snapshot_t snapshot;
+
+                    app_state_get_snapshot(&snapshot);
+                    emit_imu_cal(&snapshot);
+                } else if (s_bmi088_diag_mode != 0u) {
                     emit_bmi088_diag_line();
                 } else if (s_imu_only_mode != 0u) {
                     app_state_snapshot_t snapshot;

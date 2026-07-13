@@ -4,12 +4,16 @@
 
 #include <stddef.h>
 
-#define I2C_TIMEOUT_MS          (10)
+#define I2C_TIMEOUT_MS          (50)
 #define OLED_I2C_ADDR           0x3CU
 #define OLED_I2C_RETRY_COUNT    2U
 #define OLED_PAGE_WIDTH         128U
 #define OLED_FAST_LINE_COLS     16U
 #define OLED_MAX_WRITE_PAYLOAD  OLED_PAGE_WIDTH
+
+static volatile uint32_t s_oled_timeout_count;
+static volatile uint32_t s_oled_recovery_count;
+static volatile uint32_t s_oled_write_error_count;
 
 //OLED的显存
 //存放格式如下.
@@ -42,6 +46,8 @@ static int oled_i2c_write_raw_once(const uint8_t *data, uint16_t length)
     while (!(DL_I2C_getControllerStatus(I2C_OLED_INST) & DL_I2C_CONTROLLER_STATUS_IDLE)) {
         mspm0_get_clock_ms(&cur);
         if (cur >= (start + I2C_TIMEOUT_MS)) {
+            ++s_oled_timeout_count;
+            DL_I2C_resetControllerTransfer(I2C_OLED_INST);
             return -1;
         }
     }
@@ -67,6 +73,8 @@ static int oled_i2c_write_raw_once(const uint8_t *data, uint16_t length)
 
         mspm0_get_clock_ms(&cur);
         if (cur >= (start + I2C_TIMEOUT_MS)) {
+            ++s_oled_timeout_count;
+            DL_I2C_resetControllerTransfer(I2C_OLED_INST);
             return -1;
         }
     }
@@ -82,9 +90,17 @@ static int oled_i2c_write_raw(const uint8_t *data, uint16_t length)
         if (oled_i2c_write_raw_once(data, length) == 0) {
             return 0;
         }
-        oled_i2c_sda_unlock();
     }
 
+    if (DL_I2C_getSDAStatus(I2C_OLED_INST) == DL_I2C_CONTROLLER_SDA_LOW) {
+        ++s_oled_recovery_count;
+        oled_i2c_sda_unlock();
+        if (oled_i2c_write_raw_once(data, length) == 0) {
+            return 0;
+        }
+    }
+
+    ++s_oled_write_error_count;
     return -1;
 }
 
@@ -207,14 +223,19 @@ void OLED_WR_Byte(uint8_t dat,uint8_t mode)
 }
 
 //坐标设置
-void OLED_Set_Pos(uint8_t x, uint8_t y) 
+static int oled_set_pos_checked(uint8_t x, uint8_t y)
 { 
     uint8_t cmd[3];
 
     cmd[0] = (uint8_t)(0xb0u + y);
     cmd[1] = (uint8_t)(((x & 0xf0u) >> 4u) | 0x10u);
     cmd[2] = (uint8_t)(x & 0x0fu);
-    (void)oled_i2c_write_payload(0x00u, cmd, sizeof(cmd));
+    return oled_i2c_write_payload(0x00u, cmd, sizeof(cmd));
+}
+
+void OLED_Set_Pos(uint8_t x, uint8_t y)
+{
+    (void)oled_set_pos_checked(x, y);
 }
 
 //开启OLED显示    
@@ -313,7 +334,7 @@ void OLED_ShowString(uint8_t x,uint8_t y,uint8_t *chr,uint8_t sizey)
     }
 }
 
-void OLED_ShowString16Line(uint8_t page, const char *text, uint8_t cols)
+int OLED_ShowString16Line(uint8_t page, const char *text, uint8_t cols)
 {
     uint8_t top[OLED_PAGE_WIDTH];
     uint8_t bottom[OLED_PAGE_WIDTH];
@@ -321,7 +342,7 @@ void OLED_ShowString16Line(uint8_t page, const char *text, uint8_t cols)
     uint8_t i;
 
     if (page > 6u) {
-        return;
+        return -1;
     }
     if (cols > OLED_FAST_LINE_COLS) {
         cols = OLED_FAST_LINE_COLS;
@@ -351,10 +372,29 @@ void OLED_ShowString16Line(uint8_t page, const char *text, uint8_t cols)
         }
     }
 
-    OLED_Set_Pos(0, page);
-    (void)oled_i2c_write_payload(0x40u, top, sizeof(top));
-    OLED_Set_Pos(0, (uint8_t)(page + 1u));
-    (void)oled_i2c_write_payload(0x40u, bottom, sizeof(bottom));
+    if (oled_set_pos_checked(0, page) != 0) {
+        return -1;
+    }
+    if (oled_i2c_write_payload(0x40u, top, sizeof(top)) != 0) {
+        return -1;
+    }
+    if (oled_set_pos_checked(0, (uint8_t)(page + 1u)) != 0) {
+        return -1;
+    }
+    if (oled_i2c_write_payload(0x40u, bottom, sizeof(bottom)) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+void OLED_GetI2cStats(oled_i2c_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    stats->timeout_count = s_oled_timeout_count;
+    stats->recovery_count = s_oled_recovery_count;
+    stats->write_error_count = s_oled_write_error_count;
 }
 
 //显示汉字

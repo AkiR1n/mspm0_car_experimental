@@ -26,6 +26,7 @@ void app_state_init(void)
     taskENTER_CRITICAL();
     s_state.mode = APP_MODE_STOP;
     s_state.main_state = APP_MAIN_STATE_IDLE;
+    s_state.imu_calibration_active = 0u;
     s_state.challenge.selected = APP_CHALLENGE_Q1;
     s_state.challenge.active = APP_CHALLENGE_NONE;
     s_state.challenge.status = APP_CHALLENGE_STATUS_READY;
@@ -86,6 +87,23 @@ app_main_state_t app_state_get_main_state(void)
     state = s_state.main_state;
     taskEXIT_CRITICAL();
     return state;
+}
+
+void app_state_set_imu_calibration_active(uint8_t active)
+{
+    taskENTER_CRITICAL();
+    s_state.imu_calibration_active = (active != 0u) ? 1u : 0u;
+    taskEXIT_CRITICAL();
+}
+
+uint8_t app_state_get_imu_calibration_active(void)
+{
+    uint8_t active;
+
+    taskENTER_CRITICAL();
+    active = s_state.imu_calibration_active;
+    taskEXIT_CRITICAL();
+    return active;
 }
 
 void app_state_set_challenge(const app_challenge_info_t *challenge)

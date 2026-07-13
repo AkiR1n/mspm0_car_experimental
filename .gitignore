@@ -1,8 +1,11 @@
 logs/
 tools/__pycache__/
 build/
+build-*/
 .venv/
 cc-export.txt
 .worktrees/
 archive/vendor/
+QGimbal/
+mspm0-bmi088-icm45688/
 *.zip

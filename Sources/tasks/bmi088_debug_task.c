@@ -127,8 +127,6 @@ void bmi088_debug_task(void *arg)
 {
     TickType_t next;
     int init_result;
-    uint32_t refresh_count = 0u;
-    uint32_t report_count = 0u;
     uint32_t report_elapsed_us = 0u;
     uint32_t last_refresh_us;
     imu_t imu;
@@ -228,7 +226,6 @@ void bmi088_debug_task(void *arg)
 
         Imu_RefreshUs(&imu, dt_us);
         Bmi088_GetDiag(&diag);
-        ++refresh_count;
         report_elapsed_us += dt_us;
 
         if (report_elapsed_us < (BMI088_DEBUG_REPORT_PERIOD_MS * 1000u)) {
@@ -271,7 +268,6 @@ void bmi088_debug_task(void *arg)
                                       ay_fixed,
                                       az_fixed,
                                       bz_fixed);
-        ++report_count;
 
         vTaskDelayUntil(&next, pdMS_TO_TICKS(BMI088_DEBUG_REFRESH_PERIOD_MS));
     }

@@ -248,6 +248,37 @@
       "problemMatcher": []
     },
     {
+      "label": "bmi088-qgimbal-calibration",
+      "type": "process",
+      "command": "python3",
+      "args": [
+        "${workspaceFolder}/tools/qgimbal_bmi088_auto_calibration.py",
+        "--imu-port",
+        "/dev/ttyUSB0",
+        "--gimbal-port",
+        "/dev/ttyACM1",
+        "--speeds",
+        "5,10,20",
+        "--approach-speed-rpm",
+        "4",
+        "--turns",
+        "4",
+        "--current-sens",
+        "66.31487",
+        "--reference-sign",
+        "-1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "vehicle-dashboard",
       "type": "process",
       "command": "python3",

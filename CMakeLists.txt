@@ -17,7 +17,21 @@ include_directories(
     ./Drivers/MPU6050
     ./Drivers/OLED_Hardware_I2C
     ./third_party/bmi08x
+    ./third_party/Fusion
 )
+
+set(BMI088_ATTITUDE_BACKEND "FUSION" CACHE STRING
+    "BMI088 attitude backend: FUSION or LEGACY")
+set_property(CACHE BMI088_ATTITUDE_BACKEND PROPERTY STRINGS FUSION LEGACY)
+
+if (BMI088_ATTITUDE_BACKEND STREQUAL "FUSION")
+    set(BMI088_ATTITUDE_USE_XIO_FUSION 1)
+elseif (BMI088_ATTITUDE_BACKEND STREQUAL "LEGACY")
+    set(BMI088_ATTITUDE_USE_XIO_FUSION 0)
+else()
+    message(FATAL_ERROR
+        "BMI088_ATTITUDE_BACKEND must be FUSION or LEGACY, got '${BMI088_ATTITUDE_BACKEND}'")
+endif()
 
 set(APP_SOURCES
     ./Sources/main.c
@@ -50,6 +64,11 @@ set(BMI08X_SOURCES
     ./third_party/bmi08x/bmi08g.c
     ./third_party/bmi08x/bmi08xa.c
 )
+set(FUSION_SOURCES
+    ./third_party/Fusion/FusionAhrs.c
+    ./third_party/Fusion/FusionBias.c
+    ./third_party/Fusion/FusionCompass.c
+)
 set(IQMATH_MATHACL_LIB
     ${MSPM0_SDK_PATH}/source/ti/iqmath/lib/gcc/m0p/mathacl/mspm0g1x0x_g3x0x/iqmath.a
 )
@@ -73,6 +92,11 @@ add_executable(${CMAKE_PROJECT_NAME}.elf
     ${MPU6050_SOURCES}
     ${OLED_SOURCES}
     ${BMI08X_SOURCES}
+    ${FUSION_SOURCES}
+)
+
+target_compile_definitions(${CMAKE_PROJECT_NAME}.elf PRIVATE
+    BMI088_ATTITUDE_USE_XIO_FUSION=${BMI088_ATTITUDE_USE_XIO_FUSION}
 )
 
 if (EXISTS ${IQMATH_MATHACL_LIB})

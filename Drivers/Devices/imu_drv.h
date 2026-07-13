@@ -48,7 +48,10 @@ typedef struct {
     int8_t accel_axis_sign[3];
     uint8_t gyro_axis_map[3];
     int8_t gyro_axis_sign[3];
+    /* Multiplicative calibration after nominal LSB-to-dps conversion. */
+    float   gyro_scale[3];
     float   gyro_z_sign;
+    /* Legacy compatibility only; explicit gyro_scale[] is preferred. */
     float   gyro_sens_override;
 } imu_cfg_t;
 
@@ -86,13 +89,18 @@ typedef struct {
     imu_bias_source_t bias_source;
     uint32_t gyro_bias_sample_count;
     uint32_t gyro_bias_elapsed_ms;
+    uint32_t gyro_bias_retry_count;
     uint32_t gyro_bias_track_still_ms;
     uint32_t gyro_z_bias_track_still_ms;
     float yaw_deg_raw;
     float yaw_nominal_deg;
+    float yaw_unwrapped_deg;
+    float yaw_nominal_unwrapped_deg;
     float yaw_zero_deg;
     float yaw_rel_deg;
     float gyro_sens_lsb_per_dps;
+    float gyro_scale[3];
+    float gyro_bias_stddev[3];
     float gyro_x_bias;
     float gyro_y_bias;
     float gyro_z_bias;
@@ -102,6 +110,8 @@ typedef struct {
     float gyro_z_nominal;
     float gyro_z_nominal_bias;
     float gyro_z_nominal_bias_accum;
+    float gyro_x_bias_accum_sq;
+    float gyro_y_bias_accum_sq;
     float gyro_z_bias_accum_sq;
     float gyro_bias_accum_max_abs;
     float gyro_x_bias_accum;
@@ -122,6 +132,7 @@ int Imu_RefreshUsAt(imu_t *imu,
 int Imu_UpdateTemperature(imu_t *imu);
 void Imu_SetGyroZSign(imu_t *imu, float sign);
 void Imu_SetGyroSensOverride(imu_t *imu, float sens);
+void Imu_SetGyroScaleZ(imu_t *imu, float scale);
 void Imu_ApplyGyroZBiasRefinement(imu_t *imu,
                                    float gyro_z_residual_dps,
                                    float gyro_z_nominal_residual_dps);

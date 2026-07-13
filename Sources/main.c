@@ -89,8 +89,8 @@ int main(void)
     create_task_or_halt(control_task, "control", 512, 5);
     create_task_or_halt(main_task,    "main",    512, 3);
     create_task_or_halt(signal_task,  "signal",  256, 1);
-    create_task_or_halt(test_task,    "test",    512, 2);
-    create_task_or_halt(oled_task,    "oled",    384, 1);
+    create_task_or_halt(test_task,    "test",    768, 2);
+    create_task_or_halt(oled_task,    "oled",    448, 1);
 #endif
 
     vTaskStartScheduler();

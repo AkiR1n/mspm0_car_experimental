@@ -37,7 +37,8 @@ void control_task(void *arg)
         app_state_get_feedback(&feedback);
         app_state_get_command(&command);
 
-        if ((command.stop != 0u) || (app_state_get_mode() == APP_MODE_STOP)) {
+        if ((app_state_get_imu_calibration_active() != 0u) ||
+            (command.stop != 0u) || (app_state_get_mode() == APP_MODE_STOP)) {
             Chassis_Stop(chassis);
             Motor_Stop(left_motor);
             Motor_Stop(right_motor);

@@ -1555,6 +1555,14 @@ void main_task(void *arg)
         float target_v_mps = 0.0f;
         app_mode_t mode;
 
+        if (app_state_get_imu_calibration_active() != 0u) {
+            if (ctx.active != 0u) {
+                reset_main_context(&ctx, line_controller, yaw_controller);
+            }
+            vTaskDelayUntil(&next, pdMS_TO_TICKS(MAIN_TASK_PERIOD_MS));
+            continue;
+        }
+
         app_state_get_challenge(&challenge);
         app_state_get_feedback(&feedback);
         app_state_get_command(&requested_command);

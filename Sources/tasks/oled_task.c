@@ -11,6 +11,7 @@
 #include "oled_hardware_i2c.h"
 
 #define OLED_TASK_PERIOD_MS 100U
+#define OLED_CAL_PERIOD_MS  200U
 #define OLED_TEXT_COLS      16U
 #define OLED_FORCE_REFRESH_TICKS \
     (1000U / OLED_TASK_PERIOD_MS)
@@ -118,6 +119,9 @@ void oled_task(void *arg)
     char prev2[OLED_TEXT_COLS + 1u] = {0};
     char prev3[OLED_TEXT_COLS + 1u] = {0};
     uint8_t refresh_ticks = OLED_FORCE_REFRESH_TICKS;
+    uint8_t calibration_was_active = 0u;
+    char calibration_line[OLED_TEXT_COLS + 1u];
+    char previous_calibration_line[OLED_TEXT_COLS + 1u] = {0};
 
     (void)arg;
 
@@ -128,6 +132,37 @@ void oled_task(void *arg)
 
     for (;;) {
         app_state_get_snapshot(&snapshot);
+
+        if (snapshot.imu_calibration_active != 0u) {
+            if (calibration_was_active == 0u) {
+                OLED_Clear();
+                previous_calibration_line[0] = '\0';
+                calibration_was_active = 1u;
+            }
+            snprintf(calibration_line,
+                     sizeof(calibration_line),
+                     "    %+8.1f    ",
+                     (double)snapshot.feedback.yaw_unwrapped_deg);
+            pad_text_line(calibration_line, sizeof(calibration_line));
+            if ((strcmp(previous_calibration_line, calibration_line) != 0) &&
+                (OLED_ShowString16Line(3, calibration_line, OLED_TEXT_COLS) == 0)) {
+                memcpy(previous_calibration_line,
+                       calibration_line,
+                       sizeof(previous_calibration_line));
+            }
+            vTaskDelayUntil(&next, pdMS_TO_TICKS(OLED_CAL_PERIOD_MS));
+            continue;
+        }
+
+        if (calibration_was_active != 0u) {
+            OLED_Clear();
+            memset(prev0, 0, sizeof(prev0));
+            memset(prev1, 0, sizeof(prev1));
+            memset(prev2, 0, sizeof(prev2));
+            memset(prev3, 0, sizeof(prev3));
+            refresh_ticks = OLED_FORCE_REFRESH_TICKS;
+            calibration_was_active = 0u;
+        }
 
         snprintf(line0,
                  sizeof(line0),
@@ -157,20 +192,24 @@ void oled_task(void *arg)
         }
 
         if ((refresh_ticks == 0u) || (strcmp(prev0, line0) != 0)) {
-            OLED_ShowString16Line(0, line0, OLED_TEXT_COLS);
-            memcpy(prev0, line0, sizeof(prev0));
+            if (OLED_ShowString16Line(0, line0, OLED_TEXT_COLS) == 0) {
+                memcpy(prev0, line0, sizeof(prev0));
+            }
         }
         if ((refresh_ticks == 0u) || (strcmp(prev1, line1) != 0)) {
-            OLED_ShowString16Line(2, line1, OLED_TEXT_COLS);
-            memcpy(prev1, line1, sizeof(prev1));
+            if (OLED_ShowString16Line(2, line1, OLED_TEXT_COLS) == 0) {
+                memcpy(prev1, line1, sizeof(prev1));
+            }
         }
         if ((refresh_ticks == 0u) || (strcmp(prev2, line2) != 0)) {
-            OLED_ShowString16Line(4, line2, OLED_TEXT_COLS);
-            memcpy(prev2, line2, sizeof(prev2));
+            if (OLED_ShowString16Line(4, line2, OLED_TEXT_COLS) == 0) {
+                memcpy(prev2, line2, sizeof(prev2));
+            }
         }
         if ((refresh_ticks == 0u) || (strcmp(prev3, line3) != 0)) {
-            OLED_ShowString16Line(6, line3, OLED_TEXT_COLS);
-            memcpy(prev3, line3, sizeof(prev3));
+            if (OLED_ShowString16Line(6, line3, OLED_TEXT_COLS) == 0) {
+                memcpy(prev3, line3, sizeof(prev3));
+            }
         }
 
         vTaskDelayUntil(&next, pdMS_TO_TICKS(OLED_TASK_PERIOD_MS));
